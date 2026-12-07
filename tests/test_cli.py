@@ -17,7 +17,7 @@ from smartbox.protocol import AvailableResellers
 from smartbox.protocol.auth import TokenBundle
 from smartbox.protocol.client import SmartboxClient
 from smartbox.protocol.errors import SmartboxError
-from smartbox.protocol.reseller import SMARTBOX_GENERIC_BASIC_AUTH
+from smartbox.protocol.reseller import _SMARTBOX_GENERIC_BASIC_AUTH
 from smartbox.token_cache import FileTokenCache, account_stamp, default_cache_path
 
 _ACCOUNT = "api:1:user@example.test:https://users-api.helki.com"
@@ -43,7 +43,7 @@ async def test_cli_resellers_does_not_need_credentials():
     assert "custom" in result.output
     assert "Electric Heating Company" in result.output
     assert "Haverland" in result.output
-    assert SMARTBOX_GENERIC_BASIC_AUTH not in result.output
+    assert _SMARTBOX_GENERIC_BASIC_AUTH not in result.output
 
 
 def test_cli_api_host_override_normalizes():

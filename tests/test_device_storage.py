@@ -3,10 +3,14 @@
 from smartbox.device.codes import PRODUCT_CODES
 from smartbox.device.profile import ELNUR_STORAGE_CODES
 from smartbox.device.storage import (
+    ChargingSlot,
     StorageActivity,
     StorageIntent,
     available_modes,
     boost_supported,
+    charge_level,
+    charging_days,
+    charging_slot,
     classic_accumulator,
     current_mode,
     is_elnur_stepped_storage,
@@ -226,3 +230,51 @@ def test_storage_activity_follows_the_controller_class() -> None:
         storage_activity("acm", "082A0000", {"charging": True})
         is StorageActivity.ACTIVE
     )
+
+
+def test_water_storage_without_extra_energy_offers_both_modes() -> None:
+    assert available_modes("acm", "082A", {}) == [
+        StorageIntent.AUTO,
+        StorageIntent.HEAT,
+        StorageIntent.OFF,
+    ]
+
+
+def test_current_mode_maps_a_wire_mode_string() -> None:
+    assert (
+        current_mode("acm", "081C", HELKI_AUTO, {"mode": "auto"}) is StorageIntent.AUTO
+    )
+
+
+def test_water_auto_is_refused_in_pure_extra_energy_mode() -> None:
+    pure = {"extra_nrg_conf": {"enabled": True, "mode": 0}}
+    assert write_for("acm", "082A", pure, StorageIntent.AUTO) is None
+
+
+def test_charging_slot_reports_equal_bounds_as_disabled() -> None:
+    assert ChargingSlot(60, 120).disabled is False
+    assert ChargingSlot(120, 120).disabled is True
+
+
+def test_charging_slot_parses_only_well_formed_valleys() -> None:
+    assert charging_slot({"v1": {"start": 60, "end": 120}}, "v1") == ChargingSlot(
+        60, 120
+    )
+    assert charging_slot({}, "v1") is None
+    assert charging_slot({"v1": "x"}, "v1") is None
+    assert charging_slot({"v1": {"start": "x", "end": 120}}, "v1") is None
+    assert charging_slot({"v1": {"start": -1, "end": 120}}, "v1") is None
+
+
+def test_charging_days_reads_the_seven_day_mask() -> None:
+    assert charging_days({"active_days": [1, 0, 1, 0, 0, 0, 0]}) == ("0", "2")
+    assert charging_days({}) is None
+    assert charging_days({"active_days": [1, 0]}) is None
+
+
+def test_charge_level_follows_the_controller_scale() -> None:
+    assert charge_level({"current_charge_per": "50"}, "081C0000") == 50
+    assert charge_level({"current_charge_per": "bad"}, "081C0000") is None
+    assert charge_level({"charge_level": "3"}, "08140000") == 60
+    assert charge_level({"charge_level": "55"}, "08200000") == 55
+    assert charge_level({}, "08200000") is None

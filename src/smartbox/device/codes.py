@@ -43,6 +43,17 @@ LimitsFamily = Literal[
 ]
 
 
+#: Wire node types that expose power/energy samples. THM is excluded: the
+#: thermostat controller has no power read and its energy view shows usage
+#: time instead of kWh.
+NODE_ENERGY_TYPES: frozenset[str] = frozenset({"htr", "htr_mod", "acm", "pmo"})
+
+
+def supports_duty_cycle(node_type: str) -> bool:
+    """Whether the node type reports the fitted ``status.duty`` value."""
+    return node_type == "htr"
+
+
 def product_code(pid: str | None) -> str | None:
     """Return ``pid[2:4]`` uppercased, matching the app's dispatch."""
     if not isinstance(pid, str):
@@ -539,7 +550,7 @@ def accepts_extra_options(pid: str | None) -> bool:
     return True if info is None else info.supports_extra_options
 
 
-def has_heating_switch_case(info: ProductCode) -> bool:
+def _has_heating_switch_case(info: ProductCode) -> bool:
     """Whether the app's heating factory switch names this product row.
 
     UNKNOWN (``00``) and the power meters (``03``/``22``) have no case; an
@@ -565,6 +576,7 @@ PRODUCT_CODE_LABELS: dict[str, str] = {
 
 
 __all__ = [
+    "NODE_ENERGY_TYPES",
     "PRODUCT_CODES",
     "PRODUCT_CODE_LABELS",
     "Actuation",
@@ -575,6 +587,6 @@ __all__ = [
     "accepts_extra_options",
     "code_info",
     "codes_for_limits",
-    "has_heating_switch_case",
     "product_code",
+    "supports_duty_cycle",
 ]

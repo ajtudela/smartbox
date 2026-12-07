@@ -7,7 +7,7 @@
 
 Python API to control heating 'smart boxes' (Helki and its resellers: Elnur, Haverland, Ducasa, Climastar, Technotherm, HJM, ...). It wraps the REST API and the `ws_user` websocket channel, and ships a `smartbox` command line tool.
 
-This is the 3.x line: the protocol and domain layers that the Home Assistant integration uses, packaged Home Assistant-free. `smartbox.protocol` owns the wire (auth, REST client, `ws_user` transport, named writes) and `smartbox.core` owns the domain state (versioned store, write confirmation, availability and feed supervision). The previous session/update-manager API lives on in the `v2.7.0` tag.
+This is the 3.x line: the protocol, domain and session layers that the Home Assistant integration uses, packaged Home Assistant-free. `smartbox.protocol` owns the wire (auth, REST client, `ws_user` transport, named writes), `smartbox.core` owns the domain state (versioned store, write confirmation, availability and feed supervision), and `smartbox.session` composes them: it owns discovery into a neutral `DeviceCatalog`, the discovery/live facts precedence, the client/transport lifecycle and the named write facade. The previous session/update-manager API lives on in the `v2.7.0` tag.
 
 ## Installation
 
@@ -70,6 +70,28 @@ await writes.set_setpoint("mydev", node, 21.5, "C")
 
 For a reseller that is not built in, the identity travels in the `AuthConfig` headers (`basic_auth_creds`, `serial_id`, `referer`) against the reseller's `api_host`; see [`smartbox resellers`](#smartbox-command-line-tool) for the built-in list. The built-in table carries the per-reseller host: `api_base_url(reseller)` is the supported way to build `AuthConfig.api_host`. Elnur is the `ws_user` exception to the shared `users-api` host; the legacy EHC row carries `api-ehc.helki.com`, but its `socket.io` transport is not supported by 3.x.
 
+### Session composition
+
+`smartbox.session` is the high-level API an adapter uses. `SmartboxSession.connect` builds the client, resumes or grants a token, discovers the account into a neutral `DeviceCatalog` and composes the engine and transport. It returns an unsupervised session; call `resume()` to start the live socket. It opens no probe socket: the supervised transport's first handshake is the capability check. Reads use the catalog projections; writes use the named facade. `subscribe(handler)` delivers the engine changes and `CatalogChanged` diffs; a terminal transport leaves `unsupported`/`auth_failed`/`terminal_error` on the session.
+
+```python
+from smartbox.session import SmartboxSession
+from smartbox.protocol import NodeRef
+
+session = await SmartboxSession.connect(config=CONFIG, reseller=reseller)
+session.resume()  # start the supervised ws_user feed
+try:
+    facts = session.facts("mydev", "htr/0")  # live slots over discovery
+    discovery = session.catalog.facts("mydev", "htr/0")  # entity gates
+    await session.writes.set_setpoint("mydev", NodeRef("htr", "0"), 21.5, "C")
+finally:
+    await session.close()
+```
+
+`session.catalog` is the only discovery/topology owner; `DeviceCatalog.diff()` and `CatalogChanged` describe membership, and `refresh_catalog()`/`read_membership()` re-read the account on the adapter's cadence. Snapshot-derived catalogs are not part of the session API.
+
+`connect(..., on_raw_frame=..., on_exchange=...)` attaches passive debug observers: the literal WS text and each REST request/response. They are side channels; the engine still consumes typed events.
+
 A caller that keeps tokens across process restarts can seed `TokenManager(..., initial_tokens=...)` and pass `on_grant` to receive every rotated bundle; `TokenBundle.to_record()` / `from_record()` cover the stored shape. `smartbox.token_cache.FileTokenCache` is the CLI/tool implementation, keyed by the tenant account and effective API host.
 
 ## Live updates over websocket (`ws_user`)
@@ -111,7 +133,7 @@ from smartbox.core import SmartboxEngine
 engine = SmartboxEngine(client)  # client enables the write path
 
 
-def on_change(change) -> None:
+async def on_change(change) -> None:
     print(change)
 
 
@@ -129,7 +151,7 @@ Use the `smartbox` tool to read status information from your heaters (nodes) and
 
 ### Options
 
-`-u`/`--username` and `-p`/`--password` (your mobile-app / web-app credentials) are required for every API command. The offline commands are `resellers`, `profile`, `codes`, `version` and `doctor`/`config` without `--check`. `-v`/`--verbose` enables debug logging.
+`-u`/`--username` and `-p`/`--password` (your mobile-app / web-app credentials) are required for every API command. The offline commands are `resellers`, `profile`, `codes`, `version` and `doctor`/`config` without `--check`/`--check-ws`. `-v`/`--verbose` enables debug logging.
 
 These are only needed when your reseller is not built into the package, or when a built-in row's host has moved:
 
@@ -190,7 +212,7 @@ Read-only, across every device/node:
 | `prog` | weekly heating schedule of every node |
 | `control-modes` | the node’s control-mode label, current wire index and accepted choices |
 | `node-version` | version payload of every node |
-| `node-power` | the node's own power reading (pmo nodes only; heaters report power in `status`) |
+| `node-power` | the node's own power reading (`pmo` by default; `--probe` reads `/power` for any node type — the non-PMO read is unverified, E33) |
 | `device-away-status` | away status of every device |
 | `device-connected-status` | whether each device is online |
 | `device-power-limit` | power limit (watts) of every device |
@@ -203,12 +225,13 @@ Read-only, across every device/node:
 | `resellers` | all known reseller connection details |
 | `codes` | the reviewed product-code table, with filters |
 | `node-profile` | the live product row and resolved profile of one node |
+| `node-caps` | the node's capability surface, schedule shape and refused gates |
 | `diagnose` | a per-node profile/identity summary with issues |
-| `doctor` / `config` | resolved reseller, host, serial, cache path; `--check` calls the API |
+| `doctor` / `config` | resolved reseller, host, serial, cache path; `--check` calls the API, `--check-ws` probes `ws_user` |
 | `version` | the installed library version |
 | `profile` | resolve one controller profile offline from `--node-type`, `--pid`, `--fw-version`, `--setup` JSON and an optional `--max-limit-c` override |
 
-`status`, `setup`, `prog`, `node-version` and `node-power` accept `-d <device>` and `-n <node addr>` filters. The device-level reads accept `-d`. `node-power` requires both and refuses a non-`pmo` node: heater power is in `status.power`, and the box limit is `device-power-limit`. The global options (`--json`, `--dry-run`, `--yes`) must come before the command. Put `--json` there to get one JSON document for a multi-device/multi-node read; a `--json` after the command is accepted only by the commands with a local `--json` option (`sessions`, `codes`, `doctor`/`config`):
+`status`, `setup`, `prog`, `node-version` and `node-power` accept `-d <device>` and `-n <node addr>` filters. The device-level reads accept `-d`. `node-power` requires both and refuses a non-`pmo` node by default: heater power is in `status.power`, and the box limit is `device-power-limit`. `--probe` sends the same GET for a non-PMO node as an explicit diagnostic read of the still-unverified E33 endpoint; it changes no consumer behaviour. The global options (`--json`, `--dry-run`, `--yes`) must come before the command. Put `--json` there to get one JSON document for a multi-device/multi-node read; a `--json` after the command is accepted only by the commands with a local `--json` option (`sessions`, `codes`, `doctor`/`config`):
 
     smartbox --json status -d <device id> -n <node addr>
 
@@ -246,6 +269,8 @@ Writes take named options, one per field to change. `--dry-run` performs the GET
     smartbox <auth options...> set-control-mode -d <device id> -n <node addr> --mode "PID (15 min. period)"
     smartbox <auth options...> set-htr-mod-status -d <device id> -n <node addr> [--on true] [--selected-temp comfort] [--comfort-temp 21.5] [--eco-offset -2.0] [--units C]
     smartbox <auth options...> set-setup  -d <device id> -n <node addr> [--offset 0.0] [--units C] [--true-radiant-enabled true] [--window-mode-enabled false] [--priority low] [--extra-json @file.json]
+    smartbox <auth options...> set-setup-key -d <device id> -n <node addr> <key> <json value>
+    smartbox <auth options...> set-prog-resolution -d <device id> -n <node addr> {0|1}
     smartbox <auth options...> set-prog -d <device id> -n <node addr> @prog.json
     smartbox <auth options...> set-device-away-status -d <device id> --away/--no-away
     smartbox <auth options...> set-device-power-limit -d <device id> <watts>
@@ -269,23 +294,30 @@ Writes take named options, one per field to change. `--dry-run` performs the GET
     smartbox <auth options...> set-max-stemp-limit -d <device id> -n <node addr> --units C 23
     smartbox <auth options...> set-max-stemp-limit -d <device id> -n <node addr> --off
 
-`--prog`, `--extra-json` and the offline `--setup` accept a JSON literal or `@path` (`@-` reads stdin).
+`--prog`, `--extra-json`, the offline `--setup` and the `set-setup-key` value accept a JSON literal or `@path` (`@-` reads stdin).
 
 `control-modes` shows the vendor label and the wire index the heater stores (`control_mode` is the position in the product’s wire-order array, not the UI list position). `set-control-mode` accepts either the exact label or that index and refuses a value the product does not offer. It is the canonical control-mode command; it also applies the app-visibility gate: the setup must carry `control_mode`, and classic Elnur, water storage, `htr_mod` and NO_PROBES thermostats are refused. Writes print a JSON object with the method, path, body and `dry_run` flag.
 
-The storage and htr_mod commands read `version.pid` first and refuse a product that does not support the write: `set-storage-ui-mode` needs an Elnur storage controller with that value offered and the current mode exposing the setting (the app hides the row once the unit is in Ecombi mode); `set-target-charge` needs an Elnur classic-accumulator mode; `set-storage-mode` needs an `acm` node that is not a classic accumulator, with a mode from `available_modes`; `set-storage-lock` needs an `acm` node; the charging schedule needs an `acm` node except water storage; legacy boost needs a non-Elnur `acm` (Helki storage); `set-htr-mod-status` needs code `0A` on any wire type, or `FF` on `htr_mod`; `set-easy`/`set-runback` use the controller EASY/RUNBACK gates; `set-boost` is the non-`acm` status-flag path (storage uses `set-boost-legacy`); `set-boost-mode` needs a non-`acm`/non-`thm` FULL controller off the legacy path, and fixed-time families only accept `max_temp_fixed_time`; `set-node-power-limit` requires `setup.power_limit`; `set-prog-temps` uses the programme-temperature gate; and `set-max-stemp-limit` uses the decoded max-stemp gate. `--dry-run` performs the same checks before printing the POST.
+The storage and htr_mod commands read `version.pid` first and refuse a product that does not support the write: `set-storage-ui-mode` needs an Elnur storage controller with that value offered and the current mode exposing the setting (the app hides the row once the unit is in Ecombi mode); `set-target-charge` needs an Elnur classic-accumulator mode; `set-storage-mode` needs an `acm` node that is not a classic accumulator, with a mode from `available_modes`; `set-storage-lock` needs an `acm` node; the charging schedule needs an `acm` node except water storage; legacy boost needs a non-Elnur `acm` (Helki storage); `set-htr-mod-status` needs code `0A` on any wire type, or `FF` on `htr_mod`; `set-easy`/`set-runback` use the controller EASY/RUNBACK gates, read the status first, and when the conflicting flag is set post its disable before the requested flag (both are direct wire writes with no confirmation window); `set-boost` is the non-`acm` status-flag path (storage uses `set-boost-legacy`); `set-boost-mode` needs a non-`acm`/non-`thm` FULL controller off the legacy path, and fixed-time families only accept `max_temp_fixed_time`; `set-node-power-limit` requires `setup.power_limit`; `set-prog-temps` uses the programme-temperature gate; and `set-max-stemp-limit` uses the decoded max-stemp gate. `--dry-run` performs the same checks before printing the POST.
 
-`set-control-mode` and `set-htr-mod-status` are the canonical commands for those two shapes; the generic `set-status`/`set-setup` commands cover the remaining status/setup fields.
+`set-control-mode` and `set-htr-mod-status` are the canonical commands for those two shapes; the generic `set-status`/`set-setup` commands cover the remaining status/setup fields. `set-setup-key` is the raw setup-key escape hatch: it does not apply the product gates and is intended for fields the named commands do not model yet.
 
-`listen` opens a long-lived `ws_user` connection and prints `snapshot` and `update` events until interrupted (`-d`, `-n` and `--path` filter the updates):
+`listen` opens a long-lived `ws_user` connection and prints `snapshot` and
+`update` events until interrupted (`-d`, `-n` and `--path` filter the typed
+updates). `--raw` prints every literal frame, and `--jsonl PATH` writes the
+raw frames to a file. Both carry unredacted identifiers and payloads (home and
+device IDs, node state); the capture is account-wide and the `-d`/`-n`/`--path`
+filters apply only to the typed output. `--jsonl` creates the file owner-only
+(`0600`) and refuses a symlink:
 
-    smartbox <auth options...> listen [-d <device id>] [-n <node addr>] [--path status]
+    smartbox <auth options...> listen [-d <device id>] [-n <node addr>] [--path status] [--raw] [--jsonl frames.ndjson]
 
 ## Package layout
 
 - `smartbox.protocol` — auth, REST client, `ws_user` transport, wire values and named writes.
 - `smartbox.core` — versioned state store, merges, write confirmation, deadlines and feed supervision.
-- `smartbox.device` — the reviewed product-code table, neutral controller profiles, control modes, lock/boost policy, storage intents/activity, status-indicator availability, setting gates and the operation-eligibility checks (several entity gates are shared with the HA adapter; the rest back the CLI).
+- `smartbox.device` — the reviewed product-code table, neutral controller profiles, control modes, lock/boost policy, storage intents/activity, status-indicator availability, setting gates, the operation-eligibility checks (several entity gates are shared with the HA adapter; the rest back the CLI), `controller` — `controller_for(facts)` returning the stateless controller for a node's behavioural family, whose `capabilities(facts)` aggregates the boost path, lock shape, setting gates, storage shape, profile and limits in one call — `view.NodeView`, the typed read-only accessors over one node's live state (units, setup keys, max-stemp ceiling, power limit, boost/runback parameters) with the wire sentinels and defaults they encode, `boost`, the activation planner (`plan_boost`, `plan_runback`) that turns a family, its live state and the user's preferences into the exact vendor frame — or a `BoostPlanError` with a stable reason, `schedule`, the wire's time rules (programme profile and next change, the zero-indexed device RTC, the home-local boost end) with the caller's clock and timezone passed in, and `setpoint`, the target temperature, the htr_mod setpoint policy (`htr_mod_setpoint_limits`, `snap_to_grid`, `eco_split`) and the write planners (`plan_setpoint_write`, `plan_mode_write`) that turn a requested setpoint or mode into the plain, `modified_auto` or htr_mod status intent the consumers dispatch.
+- `smartbox.session` — the composition root: catalog/discovery, live facts precedence, `SmartboxSession` lifecycle and the `session.writes` facade.
 - `smartbox.cli` — the optional debugging CLI.
 - `smartbox.token_cache` — the CLI/tool file cache for the token bundle.
 

@@ -8,6 +8,7 @@ from smartbox.device.capabilities import (
     NodeFacts,
     OperationRefusedError,
     Reason,
+    check_away_offset,
     check_boost,
     check_boost_mode,
     check_charging_schedule,
@@ -19,12 +20,15 @@ from smartbox.device.capabilities import (
     check_node_power_limit,
     check_prog_temps,
     check_runback,
+    check_status_boost,
     check_storage_lock,
     check_storage_mode,
     check_storage_ui_mode,
-    check_storage_ui_mode_available,
     check_target_charge,
     check_thermostat_prog,
+    check_true_radiant,
+    check_window_mode,
+    facts_for,
     require,
 )
 
@@ -71,7 +75,7 @@ def test_storage_mode_rejects_the_classic_accumulator_and_unoffered_modes() -> N
 def test_storage_ui_mode_offers_and_exposes_the_value() -> None:
     classic = _facts("acm", "08140000", ui_mode=2)
     assert check_storage_ui_mode(classic, 1).ok
-    assert check_storage_ui_mode_available(classic).ok
+    assert check_storage_ui_mode(classic).ok
 
     unoffered = check_storage_ui_mode(classic, 0)
     assert not unoffered.ok
@@ -140,8 +144,11 @@ def test_boolean_flags_and_power_limit_checks() -> None:
         setup={"factory_options": {"boost_config": 3}},
     )
     assert check_boost(full).ok
+    assert check_status_boost(full).ok
     assert check_boost_mode(full).ok
-    assert check_boost(_facts("acm", "081C0000")).reason is Reason.WRONG_FAMILY
+    assert check_boost(_facts("acm", "081C0000")).ok
+    assert check_boost(_facts("acm", "08140000")).reason is Reason.NOT_AVAILABLE
+    assert check_status_boost(_facts("acm", "081C0000")).reason is Reason.WRONG_FAMILY
     assert check_boost_mode(_facts("acm", "081C0000")).reason is Reason.WRONG_FAMILY
     config_two = NodeFacts(
         node_type="htr",
@@ -250,3 +257,34 @@ def test_require_raises_the_structured_refusal() -> None:
     assert err.value.operation == "set_charging_schedule"
     assert err.value.check.reason is Reason.WRONG_FAMILY
     assert err.value.check.detail["code"] == "02"
+
+
+def test_optional_setting_checks_follow_the_setup_capabilities() -> None:
+    plain = NodeFacts(node_type="htr", pid="0134", setup={})
+    refused = check_away_offset(plain)
+    assert not refused.ok
+    assert refused.reason is Reason.NOT_AVAILABLE
+    enabled = NodeFacts(
+        node_type="htr",
+        pid="0134",
+        setup={
+            "factory_options": {
+                "true_radiant_available": True,
+                "window_mode_available": True,
+            }
+        },
+    )
+    assert check_true_radiant(enabled).ok
+    assert check_window_mode(enabled).ok
+
+
+def test_facts_for_builds_setup_only_facts() -> None:
+    facts = facts_for("htr", "0134", fw_version="1.9", setup={})
+    assert facts.pid == "0134"
+    assert facts.fw_version == "1.9"
+
+
+def test_htr_mod_properties_read_the_product_code() -> None:
+    facts = NodeFacts(node_type="htr_mod", pid="000A")
+    assert facts.is_htr_mod_controller is True
+    assert facts.htr_mod_policy is not None

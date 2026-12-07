@@ -41,7 +41,7 @@ _LOGGER = logging.getLogger(__name__)
 # network blip is indistinguishable from it at the socket level.
 FEED_GRACE_SECONDS = 10.0
 
-NotifyChanges = Callable[[Sequence[Change]], Awaitable[None]]
+_NotifyChanges = Callable[[Sequence[Change]], Awaitable[None]]
 
 
 class FeedMonitor:
@@ -53,7 +53,7 @@ class FeedMonitor:
 
     def __init__(
         self,
-        notify: NotifyChanges,
+        notify: _NotifyChanges,
         *,
         grace_s: float = FEED_GRACE_SECONDS,
     ) -> None:

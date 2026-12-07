@@ -27,9 +27,9 @@ import time
 from typing import Any, cast
 
 from live_check import ENV_PATH, load_env
+from smartbox.error import SmartboxError
 
 from smartbox import AsyncSmartboxSession
-from smartbox.error import SmartboxError
 
 SCRUB_KEYS = {"uid", "devid", "dev_id", "serial_id"}
 

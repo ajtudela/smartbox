@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import csv
 from dataclasses import asdict
+import json
+import os
 from pathlib import Path
 import sys
 import time
-from typing import Any
+from typing import Any, TextIO
 
 try:
     import asyncclick as click
@@ -18,6 +20,7 @@ except ModuleNotFoundError as exc:  # pragma: no cover - exercised by users only
     ) from exc
 
 from smartbox import __version__
+from smartbox.device import NodeFacts, Reason, checks_for, controller_for
 from smartbox.device.codes import PRODUCT_CODES, ProductCode, code_info, product_code
 from smartbox.device.profile import resolve_profile, resolve_stored_profile
 from smartbox.device.setup import SetupView
@@ -26,10 +29,14 @@ from smartbox.protocol import (
     ManagedTokenSource,
     NodeRef,
     SmartboxClient,
+    SmartboxError,
+    TransportUnavailableError,
+    TransportUnsupportedError,
     WsUserTransport,
+    check_ws_user_support,
 )
 from smartbox.protocol.events import Event, Snapshot, SocketClosed, Update
-from smartbox.protocol.reseller import SMARTBOX_GENERIC_BASIC_AUTH
+from smartbox.protocol.reseller import GENERIC_BASIC_AUTH
 from smartbox.token_cache import default_cache_path
 
 from .common import (
@@ -164,6 +171,96 @@ async def _profile_payload_for(
     setup = await client.get_node_setup(dev_id, node_ref)
     status = await client.get_node_status(dev_id, node_ref)
     return _node_profile_payload(device, dev_id, node, version, setup, status)
+
+
+def _caps_payload(
+    device: dict[str, Any],
+    dev_id: str,
+    node: dict[str, Any],
+    version: dict[str, Any],
+    setup: dict[str, Any],
+    status: dict[str, Any],
+    *,
+    brand_name: str | None,
+    box_power_limit_available: bool,
+) -> dict[str, Any]:
+    """Summarize the resolved capability surface and its refusals."""
+    pid = version.get("pid")
+    facts = NodeFacts(
+        str(node.get("type")),
+        pid if isinstance(pid, str) else None,
+        version.get("fw_version")
+        if isinstance(version.get("fw_version"), str)
+        else None,
+        setup,
+        status=status,
+        brand_name=brand_name,
+        box_power_limit_available=box_power_limit_available,
+    )
+    caps = controller_for(facts).capabilities(facts)
+    checks = checks_for(facts)
+    refused = [
+        {
+            "gate": name,
+            "reason": check.reason.value if check.reason is not None else None,
+            "detail": dict(check.detail),
+        }
+        for name, check in checks.items()
+        if not check.ok
+        and check.reason not in {Reason.WRONG_FAMILY, Reason.WRONG_NODE_TYPE}
+    ]
+    return {
+        "device": {"dev_id": dev_id, "name": device.get("name")},
+        "node": {
+            "type": node.get("type"),
+            "addr": node.get("addr"),
+            "name": node.get("name"),
+        },
+        "version": version,
+        "profile": asdict(caps.profile),
+        "boost": {"available": caps.boost.available, "path": caps.boost.path},
+        "lock": asdict(caps.lock),
+        "settings": asdict(caps.settings),
+        "storage": asdict(caps.storage),
+        "schedule": caps.profile.programme_kind,
+        "refused": refused,
+    }
+
+
+@smartbox.command(help="Show the node's capability surface and refused gates")
+@click.option("-d", "--device-id", required=True)
+@click.option("-n", "--node-addr", required=True)
+@click.pass_context
+async def node_caps(ctx: click.Context, device_id: str, node_addr: str) -> None:
+    client = await _client(ctx)
+    device = await _find_device(client, device_id)
+    real_id, node_ref, node = await _find_node_info(
+        client, device_id, node_addr, device
+    )
+    version = await client.get_node_version(real_id, node_ref)
+    setup = await client.get_node_setup(real_id, node_ref)
+    status: dict[str, Any] = {}
+    if node_ref.node_type != "pmo":
+        status = await client.get_node_status(real_id, node_ref)
+    reseller, _base_url = _resolve_reseller(ctx)
+    try:
+        power_limit = await client.get_power_limit(real_id)
+    except SmartboxError:
+        box_power_limit_available = False
+    else:
+        box_power_limit_available = bool(power_limit)
+    _pretty_print(
+        _caps_payload(
+            device,
+            real_id,
+            node,
+            version,
+            setup,
+            status,
+            brand_name=reseller.name,
+            box_power_limit_available=box_power_limit_available,
+        )
+    )
 
 
 @smartbox.command(help="Resolve the live profile of one node")
@@ -373,9 +470,17 @@ def version() -> None:
 @click.option(
     "--check", is_flag=True, help="Call health-check, api-version and devices."
 )
+@click.option(
+    "--check-ws",
+    "check_ws",
+    is_flag=True,
+    help="Probe the ws_user handshake with a fresh token.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Print JSON.")
 @click.pass_context
-async def doctor(ctx: click.Context, check: bool, as_json: bool) -> None:
+async def doctor(
+    ctx: click.Context, check: bool, check_ws: bool, as_json: bool
+) -> None:
     reseller, base_url = _resolve_reseller(ctx)
     username = ctx.obj.get("username")
     cache_path = ctx.obj.get("token_cache_path")
@@ -398,11 +503,36 @@ async def doctor(ctx: click.Context, check: bool, as_json: bool) -> None:
             cache_path and await asyncio.to_thread(Path(cache_path).is_file)
         ),
     }
-    if check:
+    if check or check_ws:
         client = await _client(ctx)
-        payload["health"] = await client.health_check()
-        payload["api_version"] = await client.get_api_version()
-        payload["devices"] = len(_dev_list(await client.get_devices()))
+        if check:
+            payload["health"] = await client.health_check()
+            payload["api_version"] = await client.get_api_version()
+            payload["devices"] = len(_dev_list(await client.get_devices()))
+        if check_ws:
+            token = await client.auth.get_token()
+            if client.auth.last_grant is None:
+                # A restored bundle is not a fresh-token verdict; rotate once.
+                await client.auth.invalidate(token.access_token)
+                token = await client.auth.get_token()
+            try:
+                await check_ws_user_support(
+                    token.access_token, base_url, client.session
+                )
+            except TransportUnsupportedError as ex:
+                payload["ws_user"] = {
+                    "ok": False,
+                    "kind": "unsupported",
+                    "error": str(ex),
+                }
+            except TransportUnavailableError as ex:
+                payload["ws_user"] = {
+                    "ok": False,
+                    "kind": "unavailable",
+                    "error": str(ex),
+                }
+            else:
+                payload["ws_user"] = {"ok": True}
     if as_json or ctx.obj["json"]:
         _pretty_print(payload)
         return
@@ -446,11 +576,7 @@ def resellers() -> None:
     click.echo(header)
     click.echo("  " + "-" * (len(header) - 2))
     for key, reseller in rows:
-        basic = (
-            "generic"
-            if reseller.basic_auth == SMARTBOX_GENERIC_BASIC_AUTH
-            else "custom"
-        )
+        basic = "generic" if reseller.basic_auth == GENERIC_BASIC_AUTH else "custom"
         click.echo(
             f"  {key:<{key_w}}  {reseller.name:<{name_w}}  "
             f"{reseller.api_url:<{brand_w}}  {reseller.api_host:<{host_w}}  "
@@ -473,16 +599,77 @@ async def guests(ctx: click.Context, home_id: str) -> None:
     _pretty_print(await (await _client(ctx)).get_home_guests(home_id))
 
 
+def _canonical_frame(text: str) -> str:
+    """Return one canonical JSON record, escaping control characters."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        payload = text
+    return json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+
+
+def _print_listen_event(
+    event: Event,
+    device_id: str | None,
+    node_addr: str | None,
+    path: str | None,
+) -> None:
+    """Print one typed listen event, applying the command's filters."""
+    if isinstance(event, Snapshot):
+        click.echo("snapshot")
+        _pretty_print(event.payload)
+    elif isinstance(event, Update):
+        if device_id is not None and event.dev_id != device_id:
+            return
+        if node_addr is not None and f"/{node_addr}/" not in f"/{event.path}/":
+            return
+        if path is not None and path not in event.path:
+            return
+        sync = event.body.get("sync_status") if isinstance(event.body, dict) else None
+        click.echo(f"update {event.dev_id} {event.path} sync={sync or '?'}")
+        _pretty_print(event.body)
+    elif isinstance(event, SocketClosed):
+        click.echo(f"closed code={event.code} expected={event.expected}")
+
+
+def _open_capture(path: Path) -> TextIO:
+    """Open an owner-only capture, refusing a symlink and tightening mode."""
+    descriptor = os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+        0o600,
+    )
+    os.fchmod(descriptor, 0o600)
+    return os.fdopen(descriptor, "w", encoding="utf-8")
+
+
 @smartbox.command(help="Follow the shared ws_user feed")
 @click.option("-d", "--device-id", help="only print updates for this device")
 @click.option("-n", "--node-addr", help="only print updates for this node address")
 @click.option("--path", help="only print updates whose path contains this text")
+@click.option(
+    "--raw",
+    "raw_frames",
+    is_flag=True,
+    help="print every raw frame (unredacted identifiers)",
+)
+@click.option(
+    "--jsonl",
+    "jsonl_path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help=(
+        "write every raw frame to an owner-only JSONL file "
+        "(account-wide, unfiltered, unredacted; overwrites)"
+    ),
+)
 @click.pass_context
 async def listen(
     ctx: click.Context,
     device_id: str | None,
     node_addr: str | None,
     path: str | None,
+    raw_frames: bool,
+    jsonl_path: Path | None,
 ) -> None:
     client = await _client(ctx)
     if device_id is not None:
@@ -498,26 +685,41 @@ async def listen(
             )
 
     async def on_event(event: Event) -> None:
-        if isinstance(event, Snapshot):
-            click.echo("snapshot")
-            _pretty_print(event.payload)
-        elif isinstance(event, Update):
-            if device_id is not None and event.dev_id != device_id:
-                return
-            if node_addr is not None and f"/{node_addr}/" not in f"/{event.path}/":
-                return
-            if path is not None and path not in event.path:
-                return
-            sync = (
-                event.body.get("sync_status") if isinstance(event.body, dict) else None
-            )
-            click.echo(f"update {event.dev_id} {event.path} sync={sync or '?'}")
-            _pretty_print(event.body)
-        elif isinstance(event, SocketClosed):
-            click.echo(f"closed code={event.code} expected={event.expected}")
+        _print_listen_event(event, device_id, node_addr, path)
+
+    sink = None
+    capture_failed = False
+    if jsonl_path is not None:
+        try:
+            sink = _open_capture(jsonl_path)
+        except OSError as ex:
+            raise click.ClickException(f"cannot write {jsonl_path}: {ex}") from ex
+
+    def append_frame(text: str) -> None:
+        if sink is not None:
+            sink.write(_canonical_frame(text) + "\n")
+            sink.flush()
+
+    async def on_raw_frame(text: str) -> None:
+        nonlocal capture_failed, sink
+        record = _canonical_frame(text)
+        if raw_frames:
+            click.echo(record)
+        if sink is not None:
+            # Keep capture I/O off the websocket receive loop.
+            try:
+                await asyncio.to_thread(append_frame, text)
+            except OSError as ex:
+                if not capture_failed:
+                    capture_failed = True
+                    click.echo(f"jsonl capture failed: {ex}", err=True)
+                sink.close()
+                sink = None
 
     transport = WsUserTransport(
-        ManagedTokenSource(client.auth), ctx.obj["api_base_url"]
+        ManagedTokenSource(client.auth),
+        ctx.obj["api_base_url"],
+        on_raw_frame=on_raw_frame,
     )
     transport.subscribe(on_event)
     try:
@@ -525,5 +727,9 @@ async def listen(
     except asyncio.CancelledError:
         pass
     finally:
+        if sink is not None:
+            sink.close()
         await transport.close()
         await client.close()
+    if capture_failed:
+        raise click.ClickException("JSONL capture failed; see stderr")

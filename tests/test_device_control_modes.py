@@ -69,3 +69,11 @@ def test_control_mode_edges_return_none() -> None:
     assert control_mode_choices("0199", "thm", {}, "C") is None
     assert control_mode_label((("A", 1),), None) is None
     assert control_mode_label((("A", 1),), 99) is None
+
+
+def test_floor_probe_keeps_only_the_hysteresis_choices() -> None:
+    choices = control_mode_choices(
+        "0402", "htr", {"extra_options": {"sensor_mode": 2}}, "C"
+    )
+    assert choices is not None
+    assert all("PID" not in label for label, _index in choices)

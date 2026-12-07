@@ -16,6 +16,11 @@ from dataclasses import dataclass, field
 
 from smartbox.core.merging import parse_max_stemp_limit
 
+#: ``factory_options.ui_mode`` values used by the Elnur storage controllers.
+UI_MODE_ECOMBI = 0
+UI_MODE_CLASSIC_COMBINED = 1
+UI_MODE_CLASSIC_ACCUMULATOR = 2
+
 
 def _mapping(value: object) -> Mapping[str, object]:
     return value if isinstance(value, Mapping) else {}
@@ -99,6 +104,16 @@ class SetupView(Mapping[str, object]):
         return _integer(self.extra_options.get("sensor_mode"))
 
     @property
+    def has_no_probes(self) -> bool:
+        """Whether the extra options select the NO_PROBES sensor mode."""
+        return self.sensor_mode == _SENSOR_MODE_NO_PROBES
+
+    @property
+    def pir_enabled(self) -> bool:
+        """Whether the PIR presence controller is enabled in setup."""
+        return self.extra_options.get("pir_enabled") is True
+
+    @property
     def control_mode(self) -> int | None:
         """Return ``control_mode`` when present."""
         return _integer(self.raw.get("control_mode"))
@@ -114,4 +129,13 @@ class SetupView(Mapping[str, object]):
         return self.raw.get("power")
 
 
-__all__ = ["SetupView"]
+__all__ = [
+    "SENSOR_MODE_FLOOR_PROBE",
+    "UI_MODE_CLASSIC_ACCUMULATOR",
+    "UI_MODE_CLASSIC_COMBINED",
+    "UI_MODE_ECOMBI",
+    "SetupView",
+]
+
+SENSOR_MODE_FLOOR_PROBE = 2
+_SENSOR_MODE_NO_PROBES = 3

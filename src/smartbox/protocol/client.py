@@ -29,7 +29,19 @@ from aiohttp import ClientError, ClientResponse, ClientSession, ContentTypeError
 from . import timing
 from .auth import AuthConfig, GrantCallback, TokenBundle, TokenManager
 from .errors import AuthError, SmartboxError, TransportUnavailableError
-from .paths import NodeRef, encode_segment, node_path
+from .paths import (
+    AWAY_STATUS_PATH,
+    CONNECTED_PATH,
+    DEV_DATA_PATH,
+    DISCOVERY_PATH,
+    NODES_PATH,
+    POWER_LIMIT_PATH,
+    RTC_TIME_PATH,
+    NodeRef,
+    _encode_segment,
+    device_path,
+    node_path,
+)
 from .retry import jittered_backoff
 
 if TYPE_CHECKING:
@@ -41,7 +53,6 @@ _LOGGER = logging.getLogger(__name__)
 __all__ = [
     "NodeRef",
     "SmartboxClient",
-    "encode_segment",
     "node_path",
 ]
 
@@ -141,7 +152,7 @@ class SmartboxClient:
         """GET ``/api/v2/groups/<home>/guest_users`` raw."""
         return cast(
             "dict[str, Any]",
-            await self._get(f"groups/{encode_segment(home_id)}/guest_users"),
+            await self._get(f"groups/{_encode_segment(home_id)}/guest_users"),
         )
 
     async def get_sessions(self) -> Any:  # noqa: ANN401 - raw wire payload
@@ -152,12 +163,12 @@ class SmartboxClient:
         """GET ``/api/v2/devs/<id>/dev_data`` raw."""
         return cast(
             "dict[str, Any]",
-            await self._get(f"devs/{encode_segment(dev_id)}/dev_data"),
+            await self._get(device_path(dev_id, DEV_DATA_PATH)),
         )
 
     async def get_nodes(self, dev_id: str) -> list[dict[str, Any]]:
         """GET ``/api/v2/devs/<id>/mgr/nodes``, unwrapping the ``nodes`` list."""
-        payload = await self._get(f"devs/{encode_segment(dev_id)}/mgr/nodes")
+        payload = await self._get(device_path(dev_id, NODES_PATH))
         nodes = payload.get("nodes") if isinstance(payload, dict) else None
         if not isinstance(nodes, list):
             msg = f"unexpected nodes payload for device {dev_id!r}"
@@ -235,21 +246,21 @@ class SmartboxClient:
         """GET ``/api/v2/devs/<id>/connected`` -> ``{connected: bool}`` raw."""
         return cast(
             "dict[str, Any]",
-            await self._get(f"devs/{encode_segment(dev_id)}/connected"),
+            await self._get(device_path(dev_id, CONNECTED_PATH)),
         )
 
     async def get_away_status(self, dev_id: str) -> dict[str, Any]:
         """GET ``/api/v2/devs/<id>/mgr/away_status`` -> ``{away, enabled, forced}`` raw."""
         return cast(
             "dict[str, Any]",
-            await self._get(f"devs/{encode_segment(dev_id)}/mgr/away_status"),
+            await self._get(device_path(dev_id, AWAY_STATUS_PATH)),
         )
 
     async def get_power_limit(self, dev_id: str) -> dict[str, Any]:
         """GET ``/api/v2/devs/<id>/htr_system/power_limit`` raw."""
         return cast(
             "dict[str, Any]",
-            await self._get(f"devs/{encode_segment(dev_id)}/htr_system/power_limit"),
+            await self._get(device_path(dev_id, POWER_LIMIT_PATH)),
         )
 
     async def get_rtc_time(self, dev_id: str) -> dict[str, Any]:
@@ -260,14 +271,14 @@ class SmartboxClient:
         """
         return cast(
             "dict[str, Any]",
-            await self._get(f"devs/{encode_segment(dev_id)}/mgr/rtc/time"),
+            await self._get(device_path(dev_id, RTC_TIME_PATH)),
         )
 
     async def get_discovery(self, dev_id: str) -> dict[str, Any]:
         """GET ``/api/v2/devs/<id>/mgr/discovery`` -> ``{discovery}`` raw."""
         return cast(
             "dict[str, Any]",
-            await self._get(f"devs/{encode_segment(dev_id)}/mgr/discovery"),
+            await self._get(device_path(dev_id, DISCOVERY_PATH)),
         )
 
     # --- plumbing ---

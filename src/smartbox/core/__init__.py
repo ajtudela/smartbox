@@ -8,7 +8,13 @@ tests); it must stay testable against the fake transport without the HA
 test harness.
 """
 
-from .engine import SmartboxEngine
+from .engine import (
+    SUPERVISE_RUN_RESET_SECONDS,
+    UNAVAILABLE_DELAY,
+    WRITE_CONFIRM_TIMEOUT,
+    SmartboxEngine,
+)
+from .merging import is_empty_slot, normalize_node_addr, valid_power_limit
 from .state import (
     Change,
     DeviceChange,
@@ -20,9 +26,14 @@ from .state import (
     NodeRemoved,
     NodeState,
     WorldState,
+    node_device_id,
+    node_key,
 )
 
 __all__ = [
+    "SUPERVISE_RUN_RESET_SECONDS",
+    "UNAVAILABLE_DELAY",
+    "WRITE_CONFIRM_TIMEOUT",
     "Change",
     "DeviceChange",
     "DeviceRemoved",
@@ -34,4 +45,9 @@ __all__ = [
     "NodeState",
     "SmartboxEngine",
     "WorldState",
+    "is_empty_slot",
+    "node_device_id",
+    "node_key",
+    "normalize_node_addr",
+    "valid_power_limit",
 ]

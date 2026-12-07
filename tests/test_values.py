@@ -16,6 +16,7 @@ from smartbox.protocol.values import (
     prog_days,
     require_number,
     same_wire_value,
+    sample_counter,
     thermostat_days_equal,
     thermostat_prog_days,
     validate_prog_days,
@@ -321,3 +322,10 @@ def test_thermostat_days_equal_compares_segment_by_segment():
     assert thermostat_days_equal([{"m": 1, "t": 19}], [{"m": 2, "t": 19}]) is False
     assert thermostat_days_equal([{"m": 1, "t": 19}], [{"m": 1, "t": 20}]) is False
     assert thermostat_days_equal([{"m": 1, "t": 19}], [{"m": 1, "t": "19"}]) is True
+
+
+def test_sample_counter_prefers_the_counters_list() -> None:
+    assert sample_counter({"counters": ["12.5"], "counter": "1"}) == 12.5
+    assert sample_counter({"counters": ["bad"], "counter": "7"}) == 7
+    assert sample_counter({"counter": "7"}) == 7
+    assert sample_counter({}) is None

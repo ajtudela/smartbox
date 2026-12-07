@@ -22,16 +22,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 __all__ = [
-    "NODE_SLOTS",
     "Change",
     "DeviceChange",
-    "DeviceField",
     "DeviceRemoved",
     "DeviceState",
     "FeedChange",
     "NodeAdded",
     "NodeChange",
-    "NodeField",
     "NodeRemoved",
     "NodeState",
     "WorldState",
@@ -39,11 +36,11 @@ __all__ = [
     "node_key",
 ]
 
-NodeField = Literal["status", "setup", "prog", "version", "availability"]
-DeviceField = Literal["connected", "away", "power_limit", "nodes"]
+_NodeField = Literal["status", "setup", "prog", "version", "availability"]
+_DeviceField = Literal["connected", "away", "power_limit", "nodes"]
 
 # The raw slots a node entry or frame carries, in merge order.
-NODE_SLOTS: tuple[NodeField, ...] = ("status", "setup", "prog", "version")
+_NODE_SLOTS: tuple[_NodeField, ...] = ("status", "setup", "prog", "version")
 
 
 def node_key(node_type: str, addr: str | int) -> str:
@@ -112,7 +109,7 @@ class NodeChange:
 
     dev_id: str
     node_key: str
-    kind: NodeField
+    kind: _NodeField
     node: NodeState
 
 
@@ -121,7 +118,7 @@ class DeviceChange:
     """One device slot changed; ``device`` is the NEW state + revision."""
 
     dev_id: str
-    kind: DeviceField
+    kind: _DeviceField
     device: DeviceState
 
 

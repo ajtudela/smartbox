@@ -22,14 +22,14 @@ canonical copies in hass-smartbox docs/api-contract.md §5):
 - Setup and prog writes re-post the WHOLE object, because the API wipes unknown
   keys otherwise. Prog merges at DAY level (string keys ``"0"``..``"6"``); a
   bare 7-array list is rejected with 400. The merge base is the caller's
-  :class:`SlotReader` when it holds the body: a successful write is not visible
+  :class:`_SlotReader` when it holds the body: a successful write is not visible
   to GET for several seconds (hass-smartbox docs/api-contract.md §5.4), so merging over a
   REST read would post a previous write's key back at its pre-write value. A
   GET is the fallback while the store has no body yet.
 - A write is confirmed by the frame the server pushes. If no frame arrives,
   core reads the written slot once after the confirmation window; the GET
   reconciles a silently dropped write, it does not replace the frame path.
-  Each op reports what it posted (:class:`PostedWrite`), and core decides what
+  Each op reports what it posted (:class:`_PostedWrite`), and core decides what
   proves it landed.
 - Writes are NEVER blind-retried on transient failures (the server may
   have applied the write): single POST attempt, errors per the client's
@@ -46,15 +46,16 @@ import math
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from .errors import SmartboxError
-from .paths import NodeRef, encode_segment, node_path
+from .paths import AWAY_STATUS_PATH, POWER_LIMIT_PATH, NodeRef, device_path, node_path
 from .values import (
+    POWER_LIMIT_MAX,
+    _validate_units,
     bounded_repr,
     format_setpoint,
     node_units_to_celsius,
     prog_days,
     require_number,
     validate_prog_days,
-    validate_units,
 )
 
 if TYPE_CHECKING:
@@ -63,13 +64,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "VALID_BOOST_MODES",
-    "VALID_MODES",
     "VALID_PRIORITIES",
-    "PostedWrite",
-    "SlotReader",
     "WriteApi",
     "WriteHost",
-    "WriteSlot",
 ]
 
 _VALID_MODES = ("off", "manual", "auto", "modified_auto", "self_learn", "presence")
@@ -88,7 +85,7 @@ VALID_BOOST_MODES = (
 # engine's confirmation/merge vocabulary), the two device-level writes, the
 # node's own power limit, and the full-boost endpoint (whose confirming frame
 # is a status frame carrying boost/boost_mode).
-WriteSlot = Literal[
+_WriteSlot = Literal[
     "status",
     "setup",
     "prog",
@@ -123,7 +120,7 @@ class WriteHost(Protocol):
         """Raw GET of the node's schedule (the GET half of GET-merge-POST)."""
 
 
-class SlotReader(Protocol):
+class _SlotReader(Protocol):
     """A caller's own view of a node slot, when it has one.
 
     Core supplies this so a setup or prog write merges over the body it last
@@ -143,7 +140,7 @@ class SlotReader(Protocol):
 
 
 @dataclass(frozen=True)
-class PostedWrite:
+class _PostedWrite:
     """One request as it goes out, handed to the caller's ``on_post`` hook.
 
     ``path`` is the REST path the host posts to; ``dev_id`` / ``node`` /
@@ -159,7 +156,7 @@ class PostedWrite:
     body: dict[str, Any]
     dev_id: str
     node: NodeRef | None
-    slot: WriteSlot
+    slot: _WriteSlot
 
 
 # App ``shouldOmitSetupExtraOptions`` product codes. These controllers reject
@@ -185,8 +182,8 @@ class WriteApi:
     def __init__(
         self,
         client: WriteHost,
-        on_post: Callable[[PostedWrite], None] | None = None,
-        store: SlotReader | None = None,
+        on_post: Callable[[_PostedWrite], None] | None = None,
+        store: _SlotReader | None = None,
     ) -> None:
         """Wrap one host; all writes share its token plumbing.
 
@@ -349,7 +346,7 @@ class WriteApi:
                 raise ValueError(msg)
             require_number(temperature, "temperature")
             _require_int(time_minutes, "time_minutes")
-            validate_units(units)
+            _validate_units(units)
             body = {
                 "boost": True,
                 "boost_time": time_minutes,
@@ -398,7 +395,7 @@ class WriteApi:
             require_number(stemp, "stemp")
             body["stemp"] = f"{stemp:.1f}"
         if units is not None:
-            validate_units(units)
+            _validate_units(units)
             body["units"] = units
         return await self._post(
             node_path(dev_id, node, "mode"),
@@ -440,7 +437,7 @@ class WriteApi:
         minute-of-day ending the segment, ``t`` the temperature in the node's
         unit. The app formats ``t`` with ``toFixed(1)``.
         """
-        validate_units(units)
+        _validate_units(units)
         if not isinstance(days, Mapping):
             msg = f"thermostat prog must be a day mapping, got: {bounded_repr(days)}"
             raise ValueError(msg)  # noqa: TRY004 - input validation contract
@@ -641,7 +638,7 @@ class WriteApi:
         A body carrying ``units`` was accepted (201) and ignored.
         """
         if units is not None:
-            units = validate_units(units)
+            units = _validate_units(units)
         body: dict[str, object] = {
             name: value
             for name, value in (
@@ -692,7 +689,7 @@ class WriteApi:
         if units is None:
             msg = "set_prog_temps requires units for the status body"
             raise ValueError(msg)
-        validate_units(units)
+        _validate_units(units)
         body: dict[str, object] = {}
         for name, temp in (
             ("ice_temp", ice_temp),
@@ -768,7 +765,7 @@ class WriteApi:
         if units is None:
             body = str(limit)
         else:
-            validate_units(units)
+            _validate_units(units)
             celsius = node_units_to_celsius(limit, units)
             if celsius < 0:
                 msg = (
@@ -887,7 +884,7 @@ class WriteApi:
         """
         _require_bool(away, "away")
         return await self._post(
-            f"devs/{encode_segment(dev_id)}/mgr/away_status",
+            device_path(dev_id, AWAY_STATUS_PATH),
             {"away": away, "enabled": True, "forced": False},
             dev_id=dev_id,
             node=None,
@@ -905,11 +902,11 @@ class WriteApi:
         endpoint (E47) and passes through the same string form.
         """
         _require_int(value, "power_limit")
-        if value < 0:
-            msg = f"power_limit must be >= 0, got: {value!r}"
+        if not 0 <= value <= POWER_LIMIT_MAX:
+            msg = f"power_limit must be 0..{POWER_LIMIT_MAX}, got: {value!r}"
             raise ValueError(msg)
         return await self._post(
-            f"devs/{encode_segment(dev_id)}/htr_system/power_limit",
+            device_path(dev_id, POWER_LIMIT_PATH),
             {"power_limit": str(value)},
             dev_id=dev_id,
             node=None,
@@ -930,8 +927,8 @@ class WriteApi:
         (no pmo hardware probed); the op is otherwise app-evidenced.
         """
         _require_int(value, "power_limit")
-        if value < 0:
-            msg = f"power_limit must be >= 0, got: {value!r}"
+        if not 0 <= value <= POWER_LIMIT_MAX:
+            msg = f"power_limit must be 0..{POWER_LIMIT_MAX}, got: {value!r}"
             raise ValueError(msg)
         return await self._post(
             node_path(dev_id, node, "power_limit"),
@@ -980,14 +977,16 @@ class WriteApi:
         *,
         dev_id: str,
         node: NodeRef | None,
-        slot: WriteSlot,
+        slot: _WriteSlot,
     ) -> tuple[str, dict[str, Any]]:
         # The client owns the wire plumbing (single attempt, 401 resend);
         # this is the deliberate seam the fake also implements.
         posted = dict(body)
         if self._on_post is not None:
             self._on_post(
-                PostedWrite(path=path, body=posted, dev_id=dev_id, node=node, slot=slot)
+                _PostedWrite(
+                    path=path, body=posted, dev_id=dev_id, node=node, slot=slot
+                )
             )
         await self._client.post(path, posted)
         return path, posted

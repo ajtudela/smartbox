@@ -16,10 +16,10 @@ import sys
 from typing import Any, cast
 
 from live_check import ENV_PATH, load_env
-
-from smartbox import AsyncSmartboxSession
 from smartbox.error import SmartboxError
 from smartbox.socket import SocketSession
+
+from smartbox import AsyncSmartboxSession
 
 
 def emit(src: str, payload: Any, **extra: Any) -> None:

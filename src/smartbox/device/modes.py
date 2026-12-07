@@ -192,6 +192,15 @@ def boost_activation_takes_parameters(
     return boost_config(setup or {}) != BoostConfig.MAX_TEMP_FIXED_TIME
 
 
+def conflicting_easy_runback(mode: str) -> str | None:
+    """Return the flag the vendor app clears when ``mode`` is enabled.
+
+    EASY and RUNBACK are mutually exclusive persistent status flags: enabling
+    one disables the other. Consumers that expose one switch apply this rule.
+    """
+    return {"easy": "runback", "runback": "easy"}.get(mode)
+
+
 def supports_runback(
     pid: str | None, setup: Mapping[str, object] | None = None
 ) -> bool:

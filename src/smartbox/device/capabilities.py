@@ -18,6 +18,7 @@ from enum import StrEnum
 from typing import Any
 
 from smartbox.core.merging import boost_config
+from smartbox.core.state import NodeState
 from smartbox.protocol.values import BoostConfig
 from smartbox.protocol.writes import VALID_BOOST_MODES
 
@@ -27,14 +28,17 @@ from .modes import boost_uses_legacy_path, supports_easy, supports_runback
 from .profile import (
     TEVOLVE_ATC_CODES,
     TEVOLVE_WIFI_CODES,
+    HtrModPolicy,
+    htr_mod_policy,
     is_htr_mod_controller,
+    is_htr_mod_node,
     is_thermostat_surface,
 )
 from .settings import (
+    _node_power_limit_available,
     away_offset_available,
     boost_available,
     max_temp_limit_available,
-    node_power_limit_available,
     prog_temps_available,
     true_radiant_available,
     window_mode_available,
@@ -72,6 +76,9 @@ class NodeFacts:
     pid: str | None
     fw_version: str | None = None
     setup: SetupView = field(default_factory=SetupView)
+    status: Mapping[str, Any] = field(default_factory=dict)
+    brand_name: str | None = None
+    box_power_limit_available: bool = True
 
     def __init__(
         self,
@@ -79,16 +86,96 @@ class NodeFacts:
         pid: str | None,
         fw_version: str | None = None,
         setup: Mapping[str, object] | SetupView | None = None,
+        *,
+        status: Mapping[str, Any] | None = None,
+        brand_name: str | None = None,
+        box_power_limit_available: bool = True,
     ) -> None:
-        """Normalize the setup input to the typed view."""
+        """Normalize the setup and discovery status inputs."""
         object.__setattr__(self, "node_type", node_type)
         object.__setattr__(self, "pid", pid)
         object.__setattr__(self, "fw_version", fw_version)
+        object.__setattr__(self, "status", dict(status or {}))
+        object.__setattr__(self, "brand_name", brand_name)
+        object.__setattr__(self, "box_power_limit_available", box_power_limit_available)
         object.__setattr__(
             self,
             "setup",
             setup if isinstance(setup, SetupView) else SetupView(setup or {}),
         )
+
+    @property
+    def is_htr_mod(self) -> bool:
+        """Whether the reviewed code (or wire type) uses htr_mod control."""
+        return is_htr_mod_node(product_code(self.pid), self.node_type)
+
+    @property
+    def is_htr_mod_controller(self) -> bool:
+        """Whether the product code routes to an htr_mod controller."""
+        return is_htr_mod_controller(self.pid, self.node_type)
+
+    @property
+    def htr_mod_policy(self) -> HtrModPolicy | None:
+        """The htr_mod setpoint policy for this product code, if any."""
+        return htr_mod_policy(product_code(self.pid))
+
+    def with_state(self, state: NodeState | None) -> NodeFacts:
+        """Layer a live node slot over this discovery projection.
+
+        A non-empty live ``setup`` or ``status`` body replaces its discovery
+        slot; an empty body (the engine's ``/mgr/nodes`` shell before the
+        first frame) keeps discovery. Live version fields merge per key and
+        an empty value never erases a discovered PID or firmware version.
+        This is the one projection consumers should use when they have both
+        the catalog entry and the live node.
+        """
+        if state is None:
+            return self
+        pid = self.pid
+        fw_version = self.fw_version
+        if state.version is not None:
+            live_pid = state.version.get("pid")
+            if isinstance(live_pid, str) and live_pid:
+                pid = live_pid
+            live_fw = state.version.get("fw_version")
+            if isinstance(live_fw, str) and live_fw:
+                fw_version = live_fw
+        return NodeFacts(
+            self.node_type,
+            pid,
+            fw_version,
+            state.setup or self.setup,
+            status=state.status or self.status,
+            brand_name=self.brand_name,
+            box_power_limit_available=self.box_power_limit_available,
+        )
+
+
+def facts_for(
+    node_type: str,
+    pid: str | None = None,
+    *,
+    fw_version: str | None = None,
+    setup: Mapping[str, object] | None = None,
+    status: Mapping[str, Any] | None = None,
+    brand_name: str | None = None,
+    box_power_limit_available: bool = True,
+) -> NodeFacts:
+    """Build facts for a caller that has raw identity but no catalog node.
+
+    Adapters use this for setup-only gates (an option preview, a service
+    validation) instead of constructing :class:`NodeFacts` themselves; the
+    catalog projections are the path for a discovered node.
+    """
+    return NodeFacts(
+        node_type,
+        pid,
+        fw_version,
+        setup,
+        status=status,
+        brand_name=brand_name,
+        box_power_limit_available=box_power_limit_available,
+    )
 
 
 @dataclass(frozen=True)
@@ -200,11 +287,6 @@ def check_storage_ui_mode(facts: NodeFacts, value: int | None = None) -> Check:
     return Check.allowed()
 
 
-def check_storage_ui_mode_available(facts: NodeFacts) -> Check:
-    """Whether the current product/setup exposes the UI-mode setting at all."""
-    return check_storage_ui_mode(facts)
-
-
 def check_target_charge(facts: NodeFacts, charge: int) -> Check:
     """Target charge is the Elnur classic-accumulator write."""
     if not (facts.node_type == "acm" and is_elnur_storage(facts.pid)):
@@ -308,17 +390,23 @@ def check_runback(facts: NodeFacts) -> Check:
 
 
 def check_boost(facts: NodeFacts) -> Check:
-    """Whether the status-flag boost path applies to this controller."""
-    if facts.node_type == "acm":
-        return Check.refused(Reason.WRONG_FAMILY, **_product_detail(facts))
+    """Whether this node supports boost on any controller path."""
     if not boost_available(
         facts.setup,
         node_type=facts.node_type,
         pid=facts.pid,
         fw_version=facts.fw_version,
+        brand_name=facts.brand_name,
     ):
         return Check.refused(Reason.NOT_AVAILABLE, **_product_detail(facts))
     return Check.allowed()
+
+
+def check_status_boost(facts: NodeFacts) -> Check:
+    """Whether the non-storage status-flag boost path applies."""
+    if facts.node_type == "acm":
+        return Check.refused(Reason.WRONG_FAMILY, **_product_detail(facts))
+    return check_boost(facts)
 
 
 def check_boost_mode(  # noqa: PLR0911 - one return per refusal
@@ -329,7 +417,7 @@ def check_boost_mode(  # noqa: PLR0911 - one return per refusal
         return Check.refused(Reason.WRONG_FAMILY, **_product_detail(facts))
     if facts.node_type == "thm":
         return Check.refused(Reason.NOT_AVAILABLE, **_product_detail(facts))
-    boost = check_boost(facts)
+    boost = check_status_boost(facts)
     if not boost.ok:
         return boost
     if boost_uses_legacy_path(facts.pid, facts.setup):
@@ -359,7 +447,7 @@ def check_boost_mode(  # noqa: PLR0911 - one return per refusal
 
 def check_node_power_limit(facts: NodeFacts) -> Check:
     """Whether the node carries its own ``setup.power_limit``."""
-    if not node_power_limit_available(facts.setup):
+    if not _node_power_limit_available(facts.setup):
         return Check.refused(Reason.NOT_AVAILABLE, **_product_detail(facts))
     return Check.allowed()
 
@@ -380,6 +468,36 @@ def check_control_mode(facts: NodeFacts, value: int | None = None) -> Check:
     return Check.allowed()
 
 
+def checks_for(facts: NodeFacts) -> dict[str, Check]:
+    """Return the diagnostic gate table for one node.
+
+    The CLI and corpus capture consume this rather than re-listing the gates,
+    so a new check cannot silently disappear from the diagnostic.
+    """
+    return {
+        "away_offset": check_away_offset(facts),
+        "boost": check_boost(facts),
+        "boost_mode": check_boost_mode(facts),
+        "charging_schedule": check_charging_schedule(facts),
+        "control_mode": check_control_mode(facts),
+        "easy": check_easy(facts),
+        "htr_mod_status": check_htr_mod_status(facts),
+        "legacy_boost": check_legacy_boost(facts),
+        "max_stemp_limit": check_max_stemp_limit(facts),
+        "node_power_limit": check_node_power_limit(facts),
+        "prog_temps": check_prog_temps(facts),
+        "runback": check_runback(facts),
+        "status_boost": check_status_boost(facts),
+        "storage_lock": check_storage_lock(facts),
+        "storage_mode": check_storage_mode(facts),
+        "storage_ui_mode": check_storage_ui_mode(facts),
+        "target_charge": check_target_charge(facts, 100),
+        "thermostat_prog": check_thermostat_prog(facts),
+        "true_radiant": check_true_radiant(facts),
+        "window_mode": check_window_mode(facts),
+    }
+
+
 __all__ = [
     "Check",
     "NodeFacts",
@@ -390,17 +508,16 @@ __all__ = [
     "check_charging_schedule",
     "check_control_mode",
     "check_easy",
-    "check_htr_mod_status",
-    "check_legacy_boost",
     "check_max_stemp_limit",
     "check_node_power_limit",
     "check_prog_temps",
     "check_runback",
+    "check_status_boost",
     "check_storage_lock",
-    "check_storage_mode",
     "check_storage_ui_mode",
-    "check_storage_ui_mode_available",
     "check_target_charge",
     "check_thermostat_prog",
+    "checks_for",
+    "facts_for",
     "require",
 ]
