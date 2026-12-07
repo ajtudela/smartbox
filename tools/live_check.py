@@ -16,7 +16,6 @@ from pathlib import Path
 import sys
 from typing import Any, cast
 
-from smartbox import AsyncSmartboxSession
 from smartbox.error import (
     APIUnavailableError,
     InvalidAuthError,
@@ -24,6 +23,8 @@ from smartbox.error import (
     SmartboxError,
 )
 from smartbox.reseller import AvailableResellers
+
+from smartbox import AsyncSmartboxSession
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 REQUIRED_KEYS = ("SMARTBOX_API_NAME", "SMARTBOX_USERNAME", "SMARTBOX_PASSWORD")

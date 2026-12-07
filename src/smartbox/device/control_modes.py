@@ -39,13 +39,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .codes import PRODUCT_CODES, Actuation, Family, has_heating_switch_case
-from .profile import (
-    SENSOR_MODE_FLOOR_PROBE,
-    has_no_probes,
-    is_htr_mod_controller,
-    product_code,
-)
+from .codes import PRODUCT_CODES, Actuation, Family, _has_heating_switch_case
+from .profile import has_no_probes, is_htr_mod_controller, product_code
+from .setup import SENSOR_MODE_FLOOR_PROBE
 from .storage import (
     UI_MODE_CLASSIC_ACCUMULATOR,
     UI_MODE_CLASSIC_COMBINED,
@@ -62,7 +58,7 @@ _HEATING_FAMILIES = frozenset({"htr", "storage", "thermostat"})
 EXPLICIT_FAMILY: dict[str, Family] = {
     code: info.family
     for code, info in PRODUCT_CODES.items()
-    if has_heating_switch_case(info) and info.family in _HEATING_FAMILIES
+    if _has_heating_switch_case(info) and info.family in _HEATING_FAMILIES
 }
 ACTUATION: dict[str, Actuation] = {
     code: info.actuation for code, info in PRODUCT_CODES.items()
@@ -94,7 +90,7 @@ HTR_TRIAC_UI = (
     "HYSTERESIS_05",
     "HYSTERESIS_07",
 )
-HTR_RELAY_UI = (
+_HTR_RELAY_UI = (
     "PID_15",
     "PID_30",
     "HYSTERESIS_02",
@@ -102,7 +98,7 @@ HTR_RELAY_UI = (
     "HYSTERESIS_05",
     "HYSTERESIS_07",
 )
-HYSTERESIS_ONLY_UI = (
+_HYSTERESIS_ONLY_UI = (
     "HYSTERESIS_02",
     "HYSTERESIS_03",
     "HYSTERESIS_05",
@@ -127,7 +123,7 @@ MODE_LABELS_C: dict[str, str] = {
     "PID_60": "PID (60 min. period)",
 }
 
-MODE_LABELS_F: dict[str, str] = {
+_MODE_LABELS_F: dict[str, str] = {
     **MODE_LABELS_C,
     "HYSTERESIS_02": "Hysteresis (0.4 °F)",
     "HYSTERESIS_03": "Hysteresis (0.5 °F)",
@@ -168,8 +164,8 @@ def _ui_for_actuation(actuation: str, sensor_mode: object) -> tuple[str, ...]:
     if actuation != "RELAY":
         return HTR_TRIAC_UI
     if sensor_mode == SENSOR_MODE_FLOOR_PROBE:
-        return HYSTERESIS_ONLY_UI
-    return HTR_RELAY_UI
+        return _HYSTERESIS_ONLY_UI
+    return _HTR_RELAY_UI
 
 
 def _choices(
@@ -216,7 +212,7 @@ def control_mode_choices(
     if family in (None, "thermostat"):
         return None
     units = units or ("F" if setup.get("units") == "F" else "C")
-    labels = MODE_LABELS_F if units == "F" else MODE_LABELS_C
+    labels = _MODE_LABELS_F if units == "F" else MODE_LABELS_C
     extra = setup.get("extra_options")
     sensor_mode = extra.get("sensor_mode") if isinstance(extra, Mapping) else None
 

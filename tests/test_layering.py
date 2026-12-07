@@ -6,7 +6,7 @@ import ast
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "smartbox"
-_LAYER_ORDER = {"protocol": 0, "core": 1, "device": 2}
+_LAYER_ORDER = {"protocol": 0, "core": 1, "device": 2, "session": 3}
 
 
 def _imports(path: Path) -> set[str]:
@@ -20,7 +20,7 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_lower_layers_import_no_homeassistant() -> None:
-    for layer in ("protocol", "core", "device"):
+    for layer in ("protocol", "core", "device", "session"):
         sources = sorted((PACKAGE_ROOT / layer).glob("*.py"))
         assert sources, f"{layer} package is missing"
         for path in sources:

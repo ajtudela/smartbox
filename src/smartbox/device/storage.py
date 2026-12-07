@@ -26,33 +26,36 @@ from smartbox.protocol.values import parse_number_or_none
 
 from .codes import PRODUCT_CODES, code_info
 from .profile import ELNUR_STORAGE_CODES, HELKI_STORAGE_CODES, product_code
-from .setup import SetupView
+from .setup import (
+    UI_MODE_CLASSIC_ACCUMULATOR,
+    UI_MODE_CLASSIC_COMBINED,
+    UI_MODE_ECOMBI,
+    SetupView,
+)
 
-UI_MODE_ECOMBI = 0
-UI_MODE_CLASSIC_COMBINED = 1
-UI_MODE_CLASSIC_ACCUMULATOR = 2
-
-ELNUR_MODEL_ECOMBI = 0
+_ELNUR_MODEL_ECOMBI = 0
 ELNUR_MODEL_PRO = 1
-ELNUR_MODEL_E2 = 2
-ELNUR_MODEL_ARC = 3
+_ELNUR_MODEL_E2 = 2
+_ELNUR_MODEL_ARC = 3
 
-WATER_STORAGE_CODE = next(code for code, info in PRODUCT_CODES.items() if info.water)
+_WATER_STORAGE_CODE = next(code for code, info in PRODUCT_CODES.items() if info.water)
 WATER_READY_LEVEL = 50
 WATER_FULLY_READY_LEVEL = 100
-ELNUR_STEPPED_STORAGE_CODE = next(
+_ELNUR_STEPPED_STORAGE_CODE = next(
     code for code, info in PRODUCT_CODES.items() if info.stepped_charge
 )
-EXTRA_ENERGY_MODE_USAGE = 0
-EXTRA_ENERGY_MODE_COMBINED = 1
-EXTRA_ENERGY_MODE_CONFORT = 2
+_EXTRA_ENERGY_MODE_USAGE = 0
+_EXTRA_ENERGY_MODE_COMBINED = 1
+_EXTRA_ENERGY_MODE_CONFORT = 2
 
-OPERATIONAL_MANUAL_OFF = 0
-OPERATIONAL_AUTO_OFF = 1
+_OPERATIONAL_MANUAL_OFF = 0
+_OPERATIONAL_AUTO_OFF = 1
+_MINUTES_PER_DAY = 1440
+_DAYS_PER_WEEK = 7
 
 
 class StorageIntent(StrEnum):
-    """Neutral HA-facing storage mode."""
+    """Consumer-facing neutral storage mode (the adapter maps it to HVAC)."""
 
     HEAT = "heat"
     AUTO = "auto"
@@ -99,12 +102,12 @@ def is_elnur_stepped_storage(pid: str | None) -> bool:
     return bool(info and info.stepped_charge)
 
 
-def water_extra_energy_enabled(setup: Mapping[str, object]) -> bool:
+def _water_extra_energy_enabled(setup: Mapping[str, object]) -> bool:
     """Whether the 2A extra-energy configuration is enabled."""
     return SetupView(setup).extra_nrg_enabled
 
 
-def water_extra_energy_mode(setup: Mapping[str, object]) -> int | None:
+def _water_extra_energy_mode(setup: Mapping[str, object]) -> int | None:
     """Return the 2A extra-energy mode when numeric."""
     return SetupView(setup).extra_nrg_mode
 
@@ -119,8 +122,8 @@ def _extra_energy_hides_auto(pid: str | None, setup: Mapping[str, object]) -> bo
     info = code_info(pid)
     return (
         bool(info and info.extra_energy)
-        and water_extra_energy_enabled(setup)
-        and water_extra_energy_mode(setup) != EXTRA_ENERGY_MODE_CONFORT
+        and _water_extra_energy_enabled(setup)
+        and _water_extra_energy_mode(setup) != _EXTRA_ENERGY_MODE_CONFORT
     )
 
 
@@ -174,9 +177,9 @@ def available_modes(  # noqa: PLR0912 - one branch per controller/UI mode
     modes: list[StorageIntent] = []
     if is_elnur_storage(pid):
         if is_water_storage(pid):
-            if not water_extra_energy_enabled(setup):
+            if not _water_extra_energy_enabled(setup):
                 modes.extend((StorageIntent.AUTO, StorageIntent.HEAT))
-            elif water_extra_energy_mode(setup) == EXTRA_ENERGY_MODE_USAGE:
+            elif _water_extra_energy_mode(setup) == _EXTRA_ENERGY_MODE_USAGE:
                 modes.append(StorageIntent.HEAT)
             else:
                 modes.append(StorageIntent.AUTO)
@@ -190,7 +193,7 @@ def available_modes(  # noqa: PLR0912 - one branch per controller/UI mode
                 modes = [item for item in modes if item != StorageIntent.AUTO]
     else:
         op = operational_mode(setup)
-        if op == OPERATIONAL_AUTO_OFF:
+        if op == _OPERATIONAL_AUTO_OFF:
             modes.append(StorageIntent.AUTO)
         modes.append(StorageIntent.HEAT)
     modes.append(StorageIntent.OFF)
@@ -260,15 +263,15 @@ def write_for(  # noqa: PLR0911 - one return per mode
         if intent == StorageIntent.OFF:
             return StorageWrite("charge", StorageIntent.OFF, target_charge=0)
         return None
-    if is_water_storage(pid) and water_extra_energy_enabled(setup):
+    if is_water_storage(pid) and _water_extra_energy_enabled(setup):
         if (
             intent == StorageIntent.HEAT
-            and water_extra_energy_mode(setup) != EXTRA_ENERGY_MODE_USAGE
+            and _water_extra_energy_mode(setup) != _EXTRA_ENERGY_MODE_USAGE
         ):
             return None
         if (
             intent == StorageIntent.AUTO
-            and water_extra_energy_mode(setup) == EXTRA_ENERGY_MODE_USAGE
+            and _water_extra_energy_mode(setup) == _EXTRA_ENERGY_MODE_USAGE
         ):
             return None
     if intent == StorageIntent.AUTO and _extra_energy_hides_auto(pid, setup):
@@ -280,6 +283,64 @@ def write_for(  # noqa: PLR0911 - one return per mode
     if intent == StorageIntent.OFF:
         return StorageWrite("status", StorageIntent.OFF, mode="off")
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class ChargingSlot:
+    """One storage charging valley, in minutes of the day."""
+
+    start: int
+    end: int
+
+    @property
+    def disabled(self) -> bool:
+        """Whether the app renders the slot as disabled (equal bounds)."""
+        return self.start == self.end
+
+
+def charging_slot(conf: Mapping[str, object], key: str) -> ChargingSlot | None:
+    """Return one parsed ``charging_conf`` slot, or ``None`` when malformed."""
+    slot = conf.get(key)
+    if not isinstance(slot, Mapping):
+        return None
+    start = slot.get("start")
+    end = slot.get("end")
+    if (
+        isinstance(start, bool)
+        or not isinstance(start, int)
+        or isinstance(end, bool)
+        or not isinstance(end, int)
+        or not 0 <= start < _MINUTES_PER_DAY
+        or not 0 <= end <= _MINUTES_PER_DAY
+    ):
+        return None
+    return ChargingSlot(start=start, end=end)
+
+
+def charging_days(conf: Mapping[str, object]) -> tuple[str, ...] | None:
+    """Return the active day keys (Sunday-first) from ``charging_conf``."""
+    days = conf.get("active_days")
+    if not isinstance(days, list) or len(days) != _DAYS_PER_WEEK:
+        return None
+    return tuple(str(index) for index, active in enumerate(days) if active)
+
+
+def charge_level(status: Mapping[str, object], pid: str | None) -> int | None:
+    """Return the storage charge percentage, or ``None`` when malformed.
+
+    Helki storage reports ``current_charge_per``; the stepped Elnur controller
+    reports ``charge_level`` in 0..5 steps and the app multiplies it by 20;
+    the remaining storage families report a percentage directly.
+    """
+    if is_helki_storage(pid):
+        value = parse_number_or_none(status.get("current_charge_per"))
+        return int(value) if value is not None else None
+    value = parse_number_or_none(status.get("charge_level"))
+    if value is None:
+        return None
+    if is_elnur_stepped_storage(pid):
+        return int(value * 20)
+    return int(value)
 
 
 def storage_activity(
@@ -324,8 +385,18 @@ def storage_activity(
 
 
 def boost_supported(node_type: str, pid: str | None) -> bool:
-    """Storage boost is the Helki 1C/2E ``/boost`` path."""
-    return node_type == "acm" and not is_elnur_storage(pid)
+    """Storage boost is the generic ``acm`` ``/boost`` path.
+
+    The Elnur families are the controllers without BOOST; every other ``acm``
+    code defaults to the Helki storage controller. A missing PID is not
+    evidence of Helki storage: the switch and planner wait for the late
+    version frame instead of exposing a write the Elnur families reject.
+    """
+    return (
+        node_type == "acm"
+        and product_code(pid) is not None
+        and not is_elnur_storage(pid)
+    )
 
 
 def lock_endpoint(node_type: str) -> bool:
@@ -334,24 +405,20 @@ def lock_endpoint(node_type: str) -> bool:
 
 
 __all__ = [
-    "ELNUR_MODEL_PRO",
-    "ELNUR_STEPPED_STORAGE_CODE",
-    "EXTRA_ENERGY_MODE_COMBINED",
-    "EXTRA_ENERGY_MODE_CONFORT",
-    "EXTRA_ENERGY_MODE_USAGE",
-    "OPERATIONAL_AUTO_OFF",
-    "OPERATIONAL_MANUAL_OFF",
     "UI_MODE_CLASSIC_ACCUMULATOR",
     "UI_MODE_CLASSIC_COMBINED",
     "UI_MODE_ECOMBI",
     "WATER_FULLY_READY_LEVEL",
     "WATER_READY_LEVEL",
-    "WATER_STORAGE_CODE",
+    "ChargingSlot",
     "StorageActivity",
     "StorageIntent",
     "StorageWrite",
     "available_modes",
     "boost_supported",
+    "charge_level",
+    "charging_days",
+    "charging_slot",
     "classic_accumulator",
     "current_mode",
     "intent_for_mode",
@@ -366,7 +433,5 @@ __all__ = [
     "ui_mode",
     "ui_mode_available",
     "ui_mode_options",
-    "water_extra_energy_enabled",
-    "water_extra_energy_mode",
     "write_for",
 ]

@@ -30,7 +30,7 @@ from ..protocol.values import same_wire_value
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from .state import NodeField
+    from .state import _NodeField
 
 __all__ = ["DueDeadline", "NodeDeadline", "NodeDeadlines"]
 
@@ -49,7 +49,7 @@ class NodeDeadline:
     dev_id: str
     node_key: str
     kind: Literal["write", "lost"]
-    slot: NodeField | None = None
+    slot: _NodeField | None = None
     expires_in: float = 0.0
 
 
@@ -65,7 +65,7 @@ class DueDeadline:
     node_key: str
     kind: Literal["write", "lost"]
     reason: str
-    slot: NodeField | None = None
+    slot: _NodeField | None = None
     intent: Mapping[str, Any] | None = None
     body: Mapping[str, Any] | None = None
 
@@ -88,7 +88,7 @@ class _PendingWrite:
     """
 
     generation: int
-    slot: NodeField
+    slot: _NodeField
     intent: Mapping[str, Any] | None
     deadline: float
     body: Mapping[str, Any] | None = None
@@ -114,7 +114,7 @@ class NodeDeadlines:
 
     # --- queries ---
 
-    def pending_slot(self, dev_id: str, key: str) -> NodeField | None:
+    def pending_slot(self, dev_id: str, key: str) -> _NodeField | None:
         """Return the slot a pending write posted to, or ``None``."""
         pending = self._pending_writes.get((dev_id, key))
         return None if pending is None else pending.slot
@@ -147,7 +147,7 @@ class NodeDeadlines:
         self,
         dev_id: str,
         key: str,
-        slot: NodeField,
+        slot: _NodeField,
         intent: Mapping[str, Any] | None,
         *,
         body: Mapping[str, Any] | None = None,
@@ -212,7 +212,7 @@ class NodeDeadlines:
         return True
 
     def confirm_write(
-        self, dev_id: str, key: str, slot: NodeField, body: Mapping[str, Any]
+        self, dev_id: str, key: str, slot: _NodeField, body: Mapping[str, Any]
     ) -> bool:
         """Disarm the node's pending write when ``body`` is its confirmation.
 

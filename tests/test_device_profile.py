@@ -27,6 +27,7 @@ from smartbox.device.profile import (
     is_htr_mod_node,
     is_thermostat_surface,
     profile_bounds,
+    profile_from_wire,
     prog_bounds_c,
     resolve_profile,
     resolve_stored_profile,
@@ -334,6 +335,11 @@ def test_controller_health_fields_are_gated_by_controller_family() -> None:
     }
     assert controller_health_fields(None, "htr") == frozenset()
     assert controller_health_fields("01320000", "acm") == frozenset()
+    # Live Elnur E2 (20/25) storage status carries the health pair.
+    assert controller_health_fields("0B200000", "acm") == common
+    assert controller_health_fields("0B250000", "acm") == common
+    assert controller_health_fields("0B140000", "acm") == frozenset()
+    assert controller_health_fields("0B2A0000", "acm") == frozenset()
 
 
 def test_firmware_comparison_edges() -> None:
@@ -359,9 +365,45 @@ def test_profile_and_prog_bounds_edge_profiles() -> None:
     assert prog_bounds_c(replace(limits, htr_mod=True)) is None
 
 
+def test_profile_bounds_method_matches_the_function() -> None:
+    profile = resolve_profile("htr", "04020000", "1.9", {})
+    assert profile.profile_bounds("eco") == profile_bounds(profile.limits, "eco")
+    assert profile.profile_bounds("off") is None
+
+    htr_mod = resolve_profile("htr_mod", "010A0000", "1.9", {})
+    assert htr_mod.profile_bounds("eco") == profile_bounds(htr_mod.limits, "eco")
+
+
+def test_profile_bounds_method_honours_the_resolved_ceiling() -> None:
+    profile = resolve_stored_profile(
+        "htr", "04020000", "1.9", {"max_stemp_limit": "23.0"}
+    )
+    assert profile.prog_bounds is not None
+    assert profile.profile_bounds("comfort") == profile.prog_bounds["comf_temp"]
+    assert profile.profile_bounds("comfort") == (1.0, 23.0)
+
+
 def test_unreadable_stored_bounds_keep_the_controller_defaults() -> None:
     profile = resolve_profile(
         "acm", "081C0000", "1.9", {"min_stemp": "abc", "max_stemp": None}
     )
     assert profile.limits.min_c == 5.0
     assert profile.limits.max_c == 30.0
+
+
+def test_profile_from_wire_reads_only_strings() -> None:
+    assert profile_from_wire("comfort") == "comfort"
+    assert profile_from_wire(1) is None
+
+
+def test_htr_mod_profiles_do_not_expose_a_frost_bound() -> None:
+    profile = resolve_profile("htr", "080A0000", "1.9")
+    assert profile.programme_kind == "htr_mod"
+    assert profile.profile_bounds("frost") is None
+
+
+def test_thm_28_no_probes_uses_the_on_off_auto_timer() -> None:
+    profile = resolve_profile(
+        "thm", "08280000", "1.9", {"extra_options": {"sensor_mode": 3}}
+    )
+    assert profile.programme_kind == "on_off_auto"

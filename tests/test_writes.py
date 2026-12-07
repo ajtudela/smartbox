@@ -631,7 +631,7 @@ async def test_set_power_limit_body_and_path(sleeps, session, client, writes):
     assert call["json"] == {"power_limit": "2500"}  # stringified (E18)
 
 
-@pytest.mark.parametrize("value", [-1, "2500", 2500.0, True])
+@pytest.mark.parametrize("value", [-1, 60_001, "2500", 2500.0, True])
 async def test_set_power_limit_validates(sleeps, session, client, writes, value):
     with pytest.raises(ValueError, match="power_limit"):
         await writes.set_power_limit("dev1", value)
@@ -832,7 +832,7 @@ async def test_set_node_power_limit_body_and_path(sleeps, session, client, write
     assert call["json"] == {"power_limit": "2000"}  # stringified (app toFixed(0))
 
 
-@pytest.mark.parametrize("value", [-1, "2000", 2000.0, True])
+@pytest.mark.parametrize("value", [-1, 60_001, "2000", 2000.0, True])
 async def test_set_node_power_limit_validates(sleeps, session, client, writes, value):
     with pytest.raises(ValueError, match="power_limit"):
         await writes.set_node_power_limit("dev1", NODE, value)
@@ -849,7 +849,7 @@ async def test_set_easy_and_runback_post_status_flags(sleeps, session, client, w
 
 
 class _SetupStore:
-    """Minimal SlotReader for the legacy extra_options rule."""
+    """Minimal _SlotReader for the legacy extra_options rule."""
 
     def __init__(self, pid: str) -> None:
         self._pid = pid

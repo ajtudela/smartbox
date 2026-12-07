@@ -199,18 +199,26 @@ async def node_version(
     await _read_nodes(ctx, await _client(ctx), "get_node_version", device_id, node_addr)
 
 
-@smartbox.command(help="Show node power (pmo nodes)")
+@smartbox.command(help="Show node power (pmo nodes; --probe reads /power for any type)")
 @click.option("-d", "--device-id", required=True)
 @click.option("-n", "--node-addr", required=True)
+@click.option(
+    "--probe",
+    is_flag=True,
+    help="Read /power for a non-pmo node. The non-PMO response is unverified (E33).",
+)
 @click.pass_context
-async def node_power(ctx: click.Context, device_id: str, node_addr: str) -> None:
+async def node_power(
+    ctx: click.Context, device_id: str, node_addr: str, probe: bool
+) -> None:
     client = await _client(ctx)
     dev_id, node = await _find_node(client, device_id, node_addr)
-    if node.node_type != "pmo":
+    if node.node_type != "pmo" and not probe:
         raise click.ClickException(
             f"node power is a pmo-only read; {dev_id}/{node.node_type}/{node.addr} "
             "is not a pmo. Heaters report power in status; the box limit is "
-            "device-power-limit."
+            "device-power-limit. Use --probe to read the unverified /power "
+            "endpoint anyway."
         )
     _pretty_print(await client.get_node_power(dev_id, node))
 

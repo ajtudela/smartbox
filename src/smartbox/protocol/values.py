@@ -19,6 +19,7 @@ from typing import Any
 from .errors import SmartboxError
 
 __all__ = [
+    "POWER_LIMIT_MAX",
     "BoostConfig",
     "bounded_repr",
     "celsius_to_node_units",
@@ -31,9 +32,14 @@ __all__ = [
     "prog_days",
     "require_number",
     "same_wire_value",
+    "sample_counter",
+    "thermostat_days_equal",
+    "thermostat_prog_days",
     "validate_prog_days",
-    "validate_units",
 ]
+
+#: The vendor web UI's editable power-limit ceiling.
+POWER_LIMIT_MAX = 60_000
 
 _KNOWN_UNITS = ("C", "F")
 # Cap on payload excerpts in error messages (log-hygiene guard).
@@ -154,7 +160,7 @@ def format_setpoint(temp: float, units: str) -> str:
     with a 400 (live 2026-10-18), while the app posts ``.toFixed(1)`` values.
     """
     require_number(temp, "temp")
-    units = validate_units(units)
+    units = _validate_units(units)
     if units == "C":
         return _format_celsius(temp)
     return f"{math.floor(temp + 0.5):.1f}"
@@ -180,7 +186,7 @@ def require_number(value: object, name: str) -> float:
     return number
 
 
-def validate_units(units: str) -> str:
+def _validate_units(units: str) -> str:
     """Validate the temperature unit; ValueError by contract.
 
     Cross-module contract: writes.py imports this for its op inputs.
@@ -269,6 +275,21 @@ def prog_days(slot: object) -> dict[str, Any] | None:
         ):
             return None
     return dict(candidate)
+
+
+def sample_counter(row: Mapping[str, object]) -> float | None:
+    """Return a sample row's cumulative Wh counter, or ``None``.
+
+    A heater row carries the scalar ``counter``; an accumulator row carries
+    ``counters`` and the vendor app reads the first entry as the total. The
+    scalar field is the fallback when the list is absent or empty.
+    """
+    counters = row.get("counters")
+    if isinstance(counters, list) and counters:
+        value = parse_number_or_none(counters[0])
+        if value is not None:
+            return value
+    return parse_number_or_none(row.get("counter"))
 
 
 def thermostat_prog_days(  # noqa: PLR0911 - one return per invalid shape

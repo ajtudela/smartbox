@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from asyncclick.testing import CliRunner
 
 from smartbox.cli import smartbox
+from smartbox.cli.diagnostics import _open_capture
+from smartbox.protocol import TransportUnsupportedError
 
 NODES = [
     {"type": "htr", "addr": 2, "name": "Heater"},
@@ -77,6 +80,12 @@ class FakeClient:
 
     def __init__(self, _config, **_kwargs):
         self.posts: list[tuple[str, dict]] = []
+        self.auth = SimpleNamespace(
+            get_token=AsyncMock(return_value=SimpleNamespace(access_token="token")),
+            last_grant="password",
+            invalidate=AsyncMock(),
+        )
+        self.session = object()
         FakeClient.last = self
 
     async def get_devices(self):
@@ -169,10 +178,13 @@ async def test_help_lists_the_new_surfaces():
         "codes",
         "diagnose",
         "doctor",
+        "node-caps",
         "node-profile",
         "node-version",
         "rtc",
         "set-easy",
+        "set-prog-resolution",
+        "set-setup-key",
         "set-storage-ui-mode",
         "set-thermostat-prog",
     ):
@@ -199,6 +211,10 @@ async def test_node_version_and_power_reads():
     assert rejected.exit_code != 0
     assert "pmo-only" in rejected.output
     assert client.posts == []
+    probed, client = await _invoke("node-power", "-d", "dev1", "-n", "2", "--probe")
+    assert probed.exit_code == 0, probed.output
+    assert "123" in probed.output
+    assert client.posts == []
 
 
 async def test_device_reads_accept_a_device_filter():
@@ -224,6 +240,110 @@ async def test_node_profile_resolves_the_live_identity():
     assert payload["profile"]["climate_bounds"] == [1.0, 23.0]
     assert payload["status"]["units"] == "C"
     assert payload["issues"] == []
+
+
+async def test_node_caps_summarizes_the_surface_and_refusals():
+    result, _client = await _invoke("node-caps", "-d", "dev1", "-n", "2")
+    assert result.exit_code == 0, result.output
+    payload = _json(result)
+    assert payload["device"]["dev_id"] == "dev1"
+    assert payload["profile"]["code"] == "02"
+    assert payload["schedule"] == "profiles"
+    assert payload["lock"]["endpoint"] == "status"
+    assert isinstance(payload["refused"], list)
+    assert payload["refused"]
+    assert {"gate", "reason", "detail"} <= set(payload["refused"][0])
+
+
+async def test_set_setup_key_and_resolution_write_the_merged_setup():
+    keyed, client = await _invoke(
+        "set-setup-key", "-d", "dev1", "-n", "2", "prog_resol", "1"
+    )
+    assert keyed.exit_code == 0, keyed.output
+    path, body = client.posts[0]
+    assert path.endswith("/htr/2/setup")
+    assert body["prog_resol"] == 1
+    assert body["control_mode"] == 5
+
+    resolution, client = await _invoke(
+        "set-prog-resolution", "-d", "dev1", "-n", "2", "1"
+    )
+    assert resolution.exit_code == 0, resolution.output
+    path, body = client.posts[0]
+    assert path.endswith("/htr/2/setup")
+    assert body["prog_resol"] == 1
+    assert body["prog_resolution"] == 1
+
+    rejected, _client = await _invoke(
+        "set-prog-resolution", "-d", "dev1", "-n", "2", "2"
+    )
+    assert rejected.exit_code != 0
+    assert "Invalid value" in rejected.output
+
+
+async def test_listen_can_print_and_capture_raw_frames(tmp_path):
+    class FakeTransport:
+        def __init__(self, *_args, **kwargs):
+            self.raw = kwargs["on_raw_frame"]
+
+        def subscribe(self, _handler):
+            return None
+
+        async def run(self):
+            await self.raw('{"event":"update","data":{"path":"/htr/2/status"}}')
+
+        async def close(self):
+            return None
+
+    frames = tmp_path / "frames.jsonl"
+    with (
+        patch("smartbox.cli.common.SmartboxClient", FakeClient),
+        patch("smartbox.cli.diagnostics.WsUserTransport", FakeTransport),
+    ):
+        result = await CliRunner().invoke(
+            smartbox,
+            [
+                "-u",
+                "user@example.test",
+                "-p",
+                "pw",
+                "--no-token-cache",
+                "--yes",
+                "listen",
+                "--raw",
+                "--jsonl",
+                str(frames),
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert '{"event":"update"' in result.output
+    assert json.loads(frames.read_text(encoding="utf-8"))["event"] == "update"
+    assert frames.stat().st_mode & 0o777 == 0o600
+
+    # A pre-existing capture must be tightened, not left at its old mode.
+    frames.write_text("old\n", encoding="utf-8")
+    frames.chmod(0o644)
+    sink = _open_capture(frames)
+    sink.close()
+    assert frames.stat().st_mode & 0o777 == 0o600
+
+
+async def test_doctor_check_ws_reports_the_probe_verdict():
+    probe = AsyncMock()
+    with patch("smartbox.cli.diagnostics.check_ws_user_support", probe):
+        result, _client = await _invoke("doctor", "--check-ws", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _json(result)["ws_user"] == {"ok": True}
+    probe.assert_awaited_once()
+
+    rejected = AsyncMock(side_effect=TransportUnsupportedError("404"))
+    with patch("smartbox.cli.diagnostics.check_ws_user_support", rejected):
+        result, _client = await _invoke("doctor", "--check-ws", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _json(result)["ws_user"]["kind"] == "unsupported"
 
 
 async def test_diagnose_covers_every_node_and_reports_issues():

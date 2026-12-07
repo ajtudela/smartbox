@@ -15,7 +15,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from smartbox.core.merging import boost_config
-from smartbox.protocol.values import BoostConfig, parse_number_or_none
+from smartbox.protocol.values import POWER_LIMIT_MAX, BoostConfig, parse_number_or_none
+
+__all__ = [
+    "AWAY_OFFSET_BOUNDS_C",
+    "AWAY_OFFSET_BOUNDS_F",
+    "POWER_LIMIT_MAX",
+    "duty_limit_options",
+    "duty_limit_value",
+]
 
 from .codes import accepts_extra_options, code_info
 from .profile import (
@@ -43,6 +51,10 @@ from .storage import (
     is_water_storage,
     ui_mode,
 )
+
+#: Away-offset slider bounds (min, max, step) in each display scale.
+AWAY_OFFSET_BOUNDS_C = (0.0, 5.0, 0.5)
+AWAY_OFFSET_BOUNDS_F = (0.0, 9.0, 1.0)
 
 
 def _floor_thermostat_no_probes(
@@ -198,6 +210,32 @@ def resistor_indicator_available(
     return SetupView(setup).factory_options.get("resistor_available") is True
 
 
+def _elnur_e2(node_type: str, pid: str | None) -> bool:
+    """Whether this is the Elnur E2 storage controller (20/25)."""
+    info = code_info(pid)
+    return node_type == "acm" and bool(info and info.code in ("20", "25"))
+
+
+def temperature_offset_available(node_type: str, pid: str | None) -> bool:
+    """Whether ``setup.offset`` is a live Elnur E2 storage field.
+
+    The decoded apps never read ``setup.offset``. Two live Elnur 20 units
+    report it (2026-12-07); code 25 shares the E2 controller. Other storage
+    families stay withheld until a live sample confirms them.
+    """
+    return _elnur_e2(node_type, pid)
+
+
+def heating_indicator_available(node_type: str, pid: str | None) -> bool:
+    """Whether ``status.heating`` is exposed as the Elnur E2 heating binary.
+
+    The app folds ``heating`` into its ACTIVE indicator; the integration keeps
+    the raw field as a diagnostic binary for the live-confirmed Elnur E2
+    (20/25) controllers.
+    """
+    return _elnur_e2(node_type, pid)
+
+
 # The app's max-stemp gate also hides the setting for this exact full PID
 # (`MAX_STEMP_LIMIT_UNSUPPORTED_PIDS.includes(version.pid.toUpperCase())`).
 _MAX_STEMP_UNSUPPORTED_PIDS = frozenset({"0A01"})
@@ -224,12 +262,12 @@ def max_temp_limit_available(  # noqa: PLR0911 - one return per family gate
     return "max_stemp_limit" in setup
 
 
-def node_power_limit_available(setup: Mapping[str, object]) -> bool:
+def _node_power_limit_available(setup: Mapping[str, object]) -> bool:
     """Whether the node's own power limit is configurable."""
     return "power_limit" in setup
 
 
-DUTY_LIMIT_OFF = "Off"
+_DUTY_LIMIT_OFF = "Off"
 
 _DUTY_LIMIT_PRESETS = (
     ("LST", "lst_available", "lst_value"),
@@ -268,7 +306,7 @@ def duty_limit_options(
         return ()
     factory = view.factory_options
 
-    choices: list[tuple[str, int]] = [(DUTY_LIMIT_OFF, 0)]
+    choices: list[tuple[str, int]] = [(_DUTY_LIMIT_OFF, 0)]
     seen = {0}
 
     def add(label: str, value: int | None) -> None:

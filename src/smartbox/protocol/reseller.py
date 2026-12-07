@@ -16,7 +16,10 @@ from .errors import ResellerNotExistError
 
 _LOGGER = logging.getLogger(__name__)
 
-SMARTBOX_GENERIC_BASIC_AUTH = "NTRiY2NiZmI0MWE5YTUxMTNmMDQ4OGQwOnZkaXZkaQ=="
+_SMARTBOX_GENERIC_BASIC_AUTH = "NTRiY2NiZmI0MWE5YTUxMTNmMDQ4OGQwOnZkaXZkaQ=="
+#: The vendor's generic basic-auth value, for callers that build a config
+#: without a reseller entry.
+GENERIC_BASIC_AUTH = _SMARTBOX_GENERIC_BASIC_AUTH
 
 # The API host most CURRENT vendor apps dial. Every decoded ws_user bundle
 # except Elnur uses it (2026-11-15 public-app audit); Elnur's current bundle
@@ -40,7 +43,7 @@ class SmartboxReseller:
     name: str = "Smartbox"
     web_url: str = ""
     api_url: str = ""
-    basic_auth: str = SMARTBOX_GENERIC_BASIC_AUTH
+    basic_auth: str = _SMARTBOX_GENERIC_BASIC_AUTH
     serial_id: int = 0
     api_host: str = API_HOST
 

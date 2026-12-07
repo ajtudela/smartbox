@@ -20,17 +20,38 @@ from typing import Literal
 from .codes import (
     PRODUCT_CODES,
     LimitsFamily,
+    _has_heating_switch_case,
     code_info,
     codes_for_limits,
-    has_heating_switch_case,
     product_code,
 )
-from .setup import SetupView
+from .setup import UI_MODE_CLASSIC_ACCUMULATOR, SetupView
 
 Profile = Literal["frost", "eco", "comfort", "off"]
 
+_WIRE_TO_PROFILE: dict[str, Profile] = {
+    "off": "off",
+    "ice": "frost",
+    "eco": "eco",
+    "comfort": "comfort",
+}
+_PROFILE_TO_WIRE: dict[str, str] = {
+    profile: wire for wire, profile in _WIRE_TO_PROFILE.items()
+}
+
+
+def profile_from_wire(value: object) -> Profile | None:
+    """Return the neutral profile for a wire ``selected_temp`` value."""
+    return _WIRE_TO_PROFILE.get(value) if isinstance(value, str) else None
+
+
+def wire_profile(profile: str) -> str | None:
+    """Return the wire ``selected_temp`` value for a neutral profile."""
+    return _PROFILE_TO_WIRE.get(profile)
+
+
 PROFILES_BASE: tuple[Profile, ...] = ("frost", "eco", "comfort")
-PROFILES_WITH_OFF: tuple[Profile, ...] = ("frost", "eco", "comfort", "off")
+_PROFILES_WITH_OFF: tuple[Profile, ...] = ("frost", "eco", "comfort", "off")
 PROFILES_HTR_MOD: tuple[Profile, ...] = ("off", "frost", "eco", "comfort")
 
 # The mobile UI's absolute floor. A controller with a higher minimum keeps it.
@@ -86,15 +107,15 @@ _HAVERLAND_LIMITS = ControllerLimits(
     ice_min_c=5.0,
     ice_max_c=7.0,
     profile_offset_c=2.0,
-    profiles=PROFILES_WITH_OFF,
+    profiles=_PROFILES_WITH_OFF,
 )
-HTR_MOD_SETPOINT_STEP_C = 1.0
+_HTR_MOD_SETPOINT_STEP_C = 1.0
 
 _HTR_MOD_LIMITS = ControllerLimits(
     min_c=5.0,
     max_c=28.0,
     profile_offset_c=1.0,
-    setpoint_step_c=HTR_MOD_SETPOINT_STEP_C,
+    setpoint_step_c=_HTR_MOD_SETPOINT_STEP_C,
     profiles=PROFILES_HTR_MOD,
     htr_mod=True,
     ice_editable=False,
@@ -113,7 +134,7 @@ _TEVOLVE_ATC_LIMITS = ControllerLimits(
 _TEVOLVE_RELAY_LIMITS = ControllerLimits(min_c=0.0, max_c=35.0)
 _ELNUR_STORAGE_LIMITS = ControllerLimits(min_c=3.0, max_c=30.0)
 _THERMOSTAT_LIMITS = ControllerLimits(min_c=7.0, max_c=35.0)
-_HELKI_LIMITS = ControllerLimits(min_c=0.0, max_c=30.0, profiles=PROFILES_WITH_OFF)
+_HELKI_LIMITS = ControllerLimits(min_c=0.0, max_c=30.0, profiles=_PROFILES_WITH_OFF)
 _CLIMASTAR_TRIAC_LIMITS = ControllerLimits(min_c=0.0, max_c=30.0, boost_max_minutes=300)
 
 _LIMITS_BY_FAMILY: dict[LimitsFamily, ControllerLimits] = {
@@ -176,7 +197,7 @@ def _helki_storage_limits(
     min_c = _setup_number(setup, "min_stemp")
     max_c = _setup_number(setup, "max_stemp")
     profiles = (
-        PROFILES_WITH_OFF if firmware_at_least(fw_version, "1.8") else PROFILES_BASE
+        _PROFILES_WITH_OFF if firmware_at_least(fw_version, "1.8") else PROFILES_BASE
     )
     return ControllerLimits(
         min_c=min_c if min_c is not None else 5.0,
@@ -185,7 +206,7 @@ def _helki_storage_limits(
     )
 
 
-def is_htr_mod_code(code: str | None, node_type: str | None = None) -> bool:
+def _is_htr_mod_code(code: str | None, node_type: str | None = None) -> bool:
     """Return True for a decoded product code that uses htr_mod control."""
     if code not in _HAVERLAND_HTR_MOD_CODES:
         return False
@@ -197,7 +218,7 @@ def is_htr_mod_code(code: str | None, node_type: str | None = None) -> bool:
 
 def is_htr_mod_controller(pid: str | None, node_type: str | None = None) -> bool:
     """Return True for the product codes that use htr_mod control."""
-    return is_htr_mod_code(product_code(pid), node_type)
+    return _is_htr_mod_code(product_code(pid), node_type)
 
 
 def is_htr_mod_node(code: str | None, node_type: str | None = None) -> bool:
@@ -207,7 +228,7 @@ def is_htr_mod_node(code: str | None, node_type: str | None = None) -> bool:
     discovery wire type so a missing PID does not change the entity surface.
     """
     if code is not None and code in PRODUCT_CODES:
-        return is_htr_mod_code(code, node_type)
+        return _is_htr_mod_code(code, node_type)
     return node_type == "htr_mod"
 
 
@@ -217,18 +238,28 @@ def controller_health_fields(
     """Return the controller-health fields a heater controller reports.
 
     ``pcb_temp`` and ``error_code`` are observed live on the htr/htr_mod
-    families; the decoded apps never read either field. TRIAC controllers add
-    ``act_duty`` and ``power_pcb_temp``; the WiFi heater product also reports
+    families and on the Elnur E2 storage controllers (20/25); the decoded apps
+    never read either field. TRIAC controllers add ``act_duty`` and
+    ``power_pcb_temp``; the WiFi heater product also reports
     ``power_fail_det``. Base relay heaters report only the common health pair.
     ``true_radiant_active`` is a base heater status indicator, not health
     telemetry; use :func:`smartbox.device.settings.true_radiant_indicator_available`
     for it.
     """
-    if node_type not in ("htr", "htr_mod"):
+    if node_type not in ("htr", "htr_mod", "acm"):
         return frozenset()
     info = code_info(pid)
     if info is None:
         return frozenset()
+    if node_type == "acm":
+        # Live Elnur E2 (20/25) status carries the same health pair; the
+        # decoded apps never read it. Other storage families stay withheld
+        # until a live sample confirms them.
+        return (
+            frozenset({"error_code", "pcb_temp"})
+            if info.code in ("20", "25")
+            else frozenset()
+        )
     fields = {"error_code", "pcb_temp"}
     if info.actuation == "TRIAC":
         fields.update({"act_duty", "power_pcb_temp"})
@@ -238,13 +269,9 @@ def controller_health_fields(
 
 
 # ESensorModeValue.FLOOR_PROBE: the only sensor is the floor probe.
-SENSOR_MODE_FLOOR_PROBE = 2
-SENSOR_MODE_NO_PROBES = 3
-
-
 def has_no_probes(setup: Mapping[str, object] | None) -> bool:
     """Return True when the node's extra options select NO_PROBES."""
-    return SetupView(setup or {}).sensor_mode == SENSOR_MODE_NO_PROBES
+    return SetupView(setup or {}).has_no_probes
 
 
 def controller_limits(  # noqa: PLR0911 - one return per dispatch branch
@@ -261,7 +288,7 @@ def controller_limits(  # noqa: PLR0911 - one return per dispatch branch
     if code in _HELKI_STORAGE_CODES:
         return _helki_storage_limits(fw_version, setup)
     info = code_info(pid)
-    unrouted = info is None or not has_heating_switch_case(info)
+    unrouted = info is None or not _has_heating_switch_case(info)
     if node_type == "acm" and unrouted:
         # The factory's heating switch has no UNKNOWN/power-meter case, so an
         # acm with one of those codes falls through to HelkiStorage.
@@ -439,7 +466,7 @@ class HtrModPolicy:
 
 # HaverlandHtrModController: the only htr_mod controller in the 2.54.2 bundles.
 HAVERLAND_HTR_MOD_POLICY = HtrModPolicy(
-    step_c=HTR_MOD_SETPOINT_STEP_C,
+    step_c=_HTR_MOD_SETPOINT_STEP_C,
     comfort_c=(18.0, 28.0),
     eco_max_c=18.0,
     offset_c=(4, 8),
@@ -462,7 +489,11 @@ def htr_mod_policy(model_code: str | None) -> HtrModPolicy | None:
 
 @dataclass(frozen=True)
 class ControllerProfile:
-    """The subset of a resolved controller that the adapter consumes today."""
+    """The subset of a resolved controller that the adapter consumes today.
+
+    All bound ranges (``climate_bounds``, ``max_limit_bounds``,
+    ``boost_bounds``, ``prog_bounds``) are in Celsius.
+    """
 
     code: str | None
     limits: ControllerLimits
@@ -471,6 +502,25 @@ class ControllerProfile:
     boost_bounds: tuple[float, float]
     prog_bounds: dict[str, tuple[float, float]] | None
     programme_kind: str  # profiles | htr_mod | thresholds | on_off_auto | none
+    temperature_surface: bool = True
+
+    def profile_bounds(self, profile: str) -> tuple[float, float] | None:
+        """Return ``(min, max)`` Celsius for one editable programme profile.
+
+        The resolved ``prog_bounds`` already carry the setup's stored
+        ``max_stemp_limit``; the module function remains the fallback for
+        htr_mod, where ``prog_bounds`` is None, and for an unknown profile.
+        """
+        if profile == "off":
+            return None
+        if profile == "frost" and not self.limits.ice_editable:
+            return None
+        key = {"frost": "ice_temp", "eco": "eco_temp", "comfort": "comf_temp"}.get(
+            profile
+        )
+        if self.prog_bounds is not None and key is not None:
+            return self.prog_bounds[key]
+        return profile_bounds(self.limits, profile)
 
 
 def _setup_max_limit_c(setup: Mapping[str, object] | None) -> float | None:
@@ -499,10 +549,16 @@ def resolve_profile(
     )
     code = product_code(pid)
     info = code_info(pid)
+    setup_view = SetupView(setup or {})
+    no_probes = setup_view.has_no_probes
     if node_type == "pmo":
         programme_kind = "none"
     elif is_thermostat_surface(node_type, pid):
         programme_kind = "thresholds"
+    elif node_type == "thm" and is_heater_surface(node_type, pid) and no_probes:
+        # The Tevolve floor thermostat's NO_PROBES timer is ON/OFF_AUTO, not
+        # the heater int-slot catalogue.
+        programme_kind = "on_off_auto"
     elif node_type == "acm" and info is not None and info.water:
         programme_kind = "on_off_auto"
     elif limits.htr_mod:
@@ -514,6 +570,16 @@ def resolve_profile(
         if programme_kind in {"htr_mod", "thresholds", "on_off_auto", "none"}
         else prog_bounds_c(limits, max_limit_c=effective_max_limit)
     )
+    temperature_surface = not (
+        node_type == "pmo"
+        or (
+            node_type == "acm"
+            and code in _ELNUR_STORAGE_CODES
+            and setup_view.ui_mode == UI_MODE_CLASSIC_ACCUMULATOR
+        )
+        or (is_thermostat_surface(node_type, pid) and no_probes)
+        or (node_type == "thm" and is_heater_surface(node_type, pid) and no_probes)
+    )
     return ControllerProfile(
         code=code,
         limits=limits,
@@ -522,6 +588,7 @@ def resolve_profile(
         boost_bounds=boost_temperature_bounds(limits),
         prog_bounds=prog_bounds,
         programme_kind=programme_kind,
+        temperature_surface=temperature_surface,
     )
 
 
@@ -546,65 +613,35 @@ def resolve_stored_profile(
 
 
 __all__ = [
-    "ELNUR_STORAGE_CODES",
-    "HAVERLAND_CODES",
-    "HAVERLAND_FIXED_TIME_CODES",
-    "HAVERLAND_HTR_MOD_CODES",
-    "HAVERLAND_HTR_MOD_POLICY",
-    "HEATER_SURFACE_THM_CODES",
-    "HELKI_HEATER_CODES",
-    "HELKI_STORAGE_CODES",
-    "LHZ_HEATER_CODES",
-    "PROFILES_BASE",
-    "PROFILES_HTR_MOD",
-    "PROFILES_WITH_OFF",
     "TEVOLVE_ATC_CODES",
-    "TEVOLVE_RELAY_CODES",
-    "TEVOLVE_THERMOSTAT_CODES",
-    "TEVOLVE_TRIAC_CODES",
     "TEVOLVE_WIFI_CODES",
-    "THERMOSTAT_CODES",
-    "UI_MIN_TEMP_C",
     "ControllerLimits",
     "ControllerProfile",
     "HtrModPolicy",
-    "boost_temperature_bounds",
     "climate_bounds",
     "controller_health_fields",
     "controller_limits",
-    "firmware_at_least",
     "htr_mod_policy",
     "is_heater_surface",
-    "is_helki_heater_family",
-    "is_htr_mod_code",
     "is_htr_mod_controller",
     "is_htr_mod_node",
-    "is_lhz_family",
-    "is_lhz_relay",
-    "is_tevolve_atc_family",
-    "is_tevolve_triac_family",
-    "is_tevolve_wifi_family",
     "is_thermostat_surface",
     "max_limit_bounds",
     "product_code",
-    "profile_bounds",
-    "prog_bounds_c",
+    "profile_from_wire",
     "resolve_profile",
     "resolve_stored_profile",
+    "wire_profile",
 ]
 
 # Public family sets: the adapter's lock/boost/surface gates still consume
 # these until their own slices move.
 HELKI_HEATER_CODES = _HELKI_HEATER_CODES
 LHZ_HEATER_CODES = _LHZ_HEATER_CODES
-HAVERLAND_CODES = _HAVERLAND_CODES
-HAVERLAND_HTR_MOD_CODES = _HAVERLAND_HTR_MOD_CODES
 HAVERLAND_FIXED_TIME_CODES = _HAVERLAND_FIXED_TIME_CODES
 TEVOLVE_TRIAC_CODES = _TEVOLVE_TRIAC_CODES
 TEVOLVE_WIFI_CODES = _TEVOLVE_WIFI_CODES
 TEVOLVE_ATC_CODES = _TEVOLVE_ATC_CODES
 TEVOLVE_THERMOSTAT_CODES = _TEVOLVE_THERMOSTAT_CODES
-TEVOLVE_RELAY_CODES = _TEVOLVE_RELAY_CODES
 HELKI_STORAGE_CODES = _HELKI_STORAGE_CODES
 ELNUR_STORAGE_CODES = _ELNUR_STORAGE_CODES
-THERMOSTAT_CODES = _THERMOSTAT_CODES

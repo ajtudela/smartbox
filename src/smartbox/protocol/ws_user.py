@@ -51,6 +51,7 @@ from .retry import backoff_delay
 from .transport import EventHandler, TokenSource, Transport, WsCredentials
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from types import TracebackType
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,9 +61,7 @@ __all__ = [
     "TransportUnsupportedError",
     "WsCredentials",
     "WsUserTransport",
-    "build_ws_url",
     "check_ws_user_support",
-    "classify_ws_status",
 ]
 
 _ALL_DATA_FRAME = json.dumps({"event": "all_data"})
@@ -121,7 +120,7 @@ def _quote(value: str) -> str:
     return quote(value, safe="")
 
 
-def classify_ws_status(status: int) -> Literal["auth", "unsupported", "transient"]:
+def _classify_ws_status(status: int) -> Literal["auth", "unsupported", "transient"]:
     """Map a handshake HTTP status to its failure class.
 
     Factored for reuse by the REST capability probe: 401/403 -> auth,
@@ -173,6 +172,7 @@ class WsUserTransport(Transport):
         should_sync_debounce: float = 1.0,
         connect_timeout: float = 10.0,
         session: ClientSession | None = None,
+        on_raw_frame: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         """Validate the knobs and wire the seams.
 
@@ -197,6 +197,7 @@ class WsUserTransport(Transport):
         self._should_sync_debounce = should_sync_debounce
         self._connect_timeout = connect_timeout
         self._session = session
+        self._on_raw_frame = on_raw_frame
         self._owns_session = session is None
         self._handler: EventHandler | None = None
         self._ws: ClientWebSocketResponse | None = None
@@ -405,7 +406,7 @@ class WsUserTransport(Transport):
         except ClientError as e:
             status = getattr(e, "status", None)
             if isinstance(status, int):
-                kind = classify_ws_status(status)
+                kind = _classify_ws_status(status)
                 if kind == "unsupported":
                     msg = f"ws_user endpoint rejected the handshake (status={status})"
                     raise TransportUnsupportedError(msg) from None
@@ -502,6 +503,11 @@ class WsUserTransport(Transport):
         Returns True when the frame was the all_data snapshot, which is what
         ends the connect watchdog (see ``_serve``).
         """
+        if self._on_raw_frame is not None:
+            try:
+                await self._on_raw_frame(raw)
+            except Exception:  # a bad observer must not kill the socket
+                _LOGGER.debug("ws_user: raw frame observer failed", exc_info=True)
         try:
             frame: Any = json.loads(raw)
         except json.JSONDecodeError:
@@ -716,7 +722,7 @@ async def check_ws_user_support(
         raise TransportUnavailableError(msg) from None
     except (ClientError, OSError) as e:
         status = getattr(e, "status", None)
-        if isinstance(status, int) and classify_ws_status(status) != "transient":
+        if isinstance(status, int) and _classify_ws_status(status) != "transient":
             msg = f"ws_user endpoint rejected the capability probe (status={status})"
             raise TransportUnsupportedError(msg) from None
         if isinstance(status, int):

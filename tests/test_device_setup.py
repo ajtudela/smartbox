@@ -26,6 +26,8 @@ def test_setup_view_accessors() -> None:
     assert view.ui_mode == 2
     assert view.elnur_model == 1
     assert view.sensor_mode == 3
+    assert view.has_no_probes is True
+    assert view.pir_enabled is False
     assert view.extra_options["user_duty_limit"] == 25
     assert view.extra_nrg_enabled is True
     assert view.extra_nrg_mode == 1
@@ -44,6 +46,11 @@ def test_setup_view_normalizes_non_mappings_and_bools() -> None:
     assert SetupView({"factory_options": {"model": "1"}}).elnur_model is None
     assert SetupView({"operational_mode": 1.0}).operational_mode == 1
     assert SetupView({"operational_mode": 1.5}).operational_mode is None
+
+
+def test_setup_view_pir_gate() -> None:
+    assert SetupView({"extra_options": {"pir_enabled": True}}).pir_enabled is True
+    assert SetupView({"extra_options": {"pir_enabled": 1}}).pir_enabled is False
 
 
 def test_node_facts_normalize_the_setup() -> None:

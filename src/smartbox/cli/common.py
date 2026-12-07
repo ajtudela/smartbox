@@ -36,7 +36,7 @@ from smartbox.protocol import (
     api_base_url,
 )
 from smartbox.protocol.errors import ResellerNotExistError
-from smartbox.protocol.reseller import SMARTBOX_GENERIC_BASIC_AUTH
+from smartbox.protocol.reseller import GENERIC_BASIC_AUTH
 from smartbox.token_cache import FileTokenCache, account_stamp, default_cache_path
 
 _LOGGER = logging.getLogger(__name__)
@@ -505,7 +505,7 @@ async def _client(ctx: click.Context) -> SmartboxClient:
         api_host=base_url,
         basic_auth_creds=ctx.obj["basic_auth_creds"]
         or reseller.basic_auth
-        or SMARTBOX_GENERIC_BASIC_AUTH,
+        or GENERIC_BASIC_AUTH,
         serial_id=ctx.obj["serial_id"],
         username=username,
         password=password,

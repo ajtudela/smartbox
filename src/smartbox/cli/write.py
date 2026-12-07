@@ -13,9 +13,9 @@ except ModuleNotFoundError as exc:  # pragma: no cover - exercised by users only
         "The smartbox CLI needs the optional dependency: pip install 'smartbox[cli]'"
     ) from exc
 
+from smartbox.device import conflicting_easy_runback
 from smartbox.device.capabilities import (
     check_away_offset,
-    check_boost,
     check_boost_mode,
     check_charging_schedule,
     check_control_mode,
@@ -26,6 +26,7 @@ from smartbox.device.capabilities import (
     check_node_power_limit,
     check_prog_temps,
     check_runback,
+    check_status_boost,
     check_storage_lock,
     check_storage_mode,
     check_storage_ui_mode,
@@ -44,6 +45,7 @@ from .common import (
     _confirm,
     _find_device,
     _find_node,
+    _load_json_arg,
     _load_json_object,
     _node_facts,
     _parse_days,
@@ -273,6 +275,46 @@ async def set_setup(  # noqa: PLR0912 - one guarded branch per named field
         _show_write(ctx, await writes.set_extra_options(device_id, node, extra))
 
 
+@smartbox.command(help="Set one node setup key from a JSON value")
+@click.option("-d", "--device-id", required=True)
+@click.option("-n", "--node-addr", required=True)
+@click.argument("key")
+@click.argument("value")
+@click.pass_context
+async def set_setup_key(
+    ctx: click.Context, device_id: str, node_addr: str, key: str, value: str
+) -> None:
+    """Write one setup key; the escape hatch for keys without a named command."""
+    if not key.strip():
+        raise click.ClickException("setup key must not be empty")
+    client = await _client(ctx)
+    device_id, node = await _find_node(client, device_id, node_addr)
+    facts = await _node_facts(client, device_id, node)
+    parsed = _load_json_arg(value, "value")
+    writes = _write_api(ctx, client, facts=facts, dev_id=device_id, node=node)
+    _confirm(ctx, f"set setup {key!r} on {device_id}/{node_addr}")
+    _show_write(ctx, await writes.set_setup_value(device_id, node, key, parsed))
+
+
+@smartbox.command(help="Set the programme resolution (0 hourly, 1 half-hourly)")
+@click.option("-d", "--device-id", required=True)
+@click.option("-n", "--node-addr", required=True)
+@click.argument("resolution", type=click.Choice(("0", "1")))
+@click.pass_context
+async def set_prog_resolution(
+    ctx: click.Context, device_id: str, node_addr: str, resolution: str
+) -> None:
+    client = await _client(ctx)
+    device_id, node = await _find_node(client, device_id, node_addr)
+    facts = await _node_facts(client, device_id, node)
+    writes = _write_api(ctx, client, facts=facts, dev_id=device_id, node=node)
+    _confirm(ctx, f"set programme resolution on {device_id}/{node_addr}")
+    _show_write(
+        ctx,
+        await writes.set_prog_resolution(device_id, node, int(resolution)),
+    )
+
+
 @smartbox.command(help="Set node prog from JSON or @file")
 @click.option("-d", "--device-id", required=True)
 @click.option("-n", "--node-addr", required=True)
@@ -371,7 +413,7 @@ async def set_boost(
     device_id, node = await _find_node(client, device_id, node_addr)
     facts = await _node_facts(client, device_id, node)
     _require_check(
-        check_boost(facts),
+        check_status_boost(facts),
         facts,
         node,
         "storage boost uses set-boost-legacy; the status-flag path is for non-acm heaters",
@@ -501,7 +543,13 @@ async def set_easy(
         unavailable="does not expose the EASY flag",
     )
     _confirm(ctx, f"set EASY {'on' if enabled else 'off'} on {dev_id}/{node_addr}")
-    _show_write(ctx, await _write_api(ctx, client).set_easy(dev_id, node, enabled))
+    writes = _write_api(ctx, client, facts=facts, dev_id=dev_id, node=node)
+    if enabled:
+        status = await client.get_node_status(dev_id, node)
+        other = conflicting_easy_runback("easy")
+        if other is not None and status.get(other) is True:
+            _show_write(ctx, await writes.set_runback(dev_id, node, enabled=False))
+    _show_write(ctx, await writes.set_easy(dev_id, node, enabled))
 
 
 @smartbox.command(help="Set the node RUNBACK flag")
@@ -525,7 +573,13 @@ async def set_runback(
         unavailable="does not expose the RUNBACK flag",
     )
     _confirm(ctx, f"set RUNBACK {'on' if enabled else 'off'} on {dev_id}/{node_addr}")
-    _show_write(ctx, await _write_api(ctx, client).set_runback(dev_id, node, enabled))
+    writes = _write_api(ctx, client, facts=facts, dev_id=dev_id, node=node)
+    if enabled:
+        status = await client.get_node_status(dev_id, node)
+        other = conflicting_easy_runback("runback")
+        if other is not None and status.get(other) is True:
+            _show_write(ctx, await writes.set_easy(dev_id, node, enabled=False))
+    _show_write(ctx, await writes.set_runback(dev_id, node, enabled))
 
 
 @smartbox.command(help="Set the storage controller mode")

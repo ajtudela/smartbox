@@ -55,66 +55,63 @@ from ..protocol.errors import (
 from ..protocol.events import Event, Snapshot, SocketClosed, Update
 from ..protocol.paths import NodeRef
 from ..protocol.values import (
-    BoostConfig,
     bounded_repr,
-    celsius_to_node_units,
     is_lost,
-    node_units_to_celsius,
     parse_number,
-    parse_number_or_none,
     prog_days,
     same_wire_value,
     thermostat_days_equal,
     thermostat_prog_days,
 )
-from ..protocol.writes import PostedWrite, WriteApi, WriteHost, WriteSlot
+from ..protocol.writes import WriteApi, WriteHost, _PostedWrite, _WriteSlot
 from .deadlines import DueDeadline, NodeDeadline, NodeDeadlines
 from .feed import FEED_GRACE_SECONDS, FeedMonitor
 from .merging import (
-    DEVICE_UPDATE_PATHS,
-    MALFORMED,
-    PROG_TEMP_KEYS,
-    boost_config,
-    coerce_power_limit,
-    device_slots_delta,
-    device_update_value,
-    entry_key,
+    _DEVICE_UPDATE_PATHS,
+    _MALFORMED,
+    _PROG_TEMP_KEYS,
+    _coerce_power_limit,
+    _device_slots_delta,
+    _device_update_value,
+    _entry_key,
+    _sanitize_prog_temps,
+    _snapshot_slot_updates,
+    _write_intent,
     is_empty_slot,
     max_stemp_limit_node,
-    sanitize_prog_temps,
-    snapshot_slot_updates,
     valid_power_limit,
-    write_intent,
 )
 from .state import (
-    NODE_SLOTS,
+    _NODE_SLOTS,
     Change,
     DeviceChange,
-    DeviceField,
     DeviceRemoved,
     DeviceState,
     NodeAdded,
     NodeChange,
-    NodeField,
     NodeRemoved,
     NodeState,
     WorldState,
+    _DeviceField,
+    _NodeField,
     node_key,
 )
 
 if TYPE_CHECKING:
     from ..protocol.transport import Transport
 
-__all__ = ["ChangeHandler", "SmartboxEngine"]
+__all__ = [
+    "SUPERVISE_RUN_RESET_SECONDS",
+    "UNAVAILABLE_DELAY",
+    "WRITE_CONFIRM_TIMEOUT",
+    "SmartboxEngine",
+]
 
 _LOGGER = logging.getLogger(__name__)
 
-# extra_options stores temperatures in Celsius from this version onward.
-_EXTRA_OPTIONS_CELSIUS_VERSION = 2
+_ChangeHandler = Callable[[Change], Awaitable[None]]
 
-ChangeHandler = Callable[[Change], Awaitable[None]]
-
-_DEVICE_FIELDS: tuple[DeviceField, ...] = (
+_DEVICE_FIELDS: tuple[_DeviceField, ...] = (
     "connected",
     "away",
     "power_limit",
@@ -130,7 +127,7 @@ WRITE_CONFIRM_TIMEOUT = 6.0
 # as verified sufficient. The confirmation window (6 s) plus this settle keeps
 # the verification GET above that floor; the window is not a settle timer, so
 # the two constants move together.
-WRITE_VERIFY_SETTLE_SECONDS = 1.0
+_WRITE_VERIFY_SETTLE_SECONDS = 1.0
 # The REST client bounds one call (token refresh, retries and a 401 resend
 # included) at 30 s. The confirmation is armed before the POST so an echo
 # already in flight is caught, so its in-flight hold must outlast that budget;
@@ -144,7 +141,7 @@ _WRITE_IN_FLIGHT_TIMEOUT = 30.0
 # reachability evidence (hass-smartbox docs/api-contract.md §4.1).
 _AVAIL_LOST_SLOTS: tuple[str, ...] = ("status", "setup")
 
-_WRITE_NODE_SLOTS: tuple[NodeField, ...] = ("status", "setup", "prog")
+_WRITE_NODE_SLOTS: tuple[_NodeField, ...] = ("status", "setup", "prog")
 
 # The one device path whose frame body may be a bare scalar: the box
 # power-limit frame is either an object carrying ``power_limit`` or the digit
@@ -154,14 +151,14 @@ _POWER_LIMIT_PATH: tuple[str, str] = ("htr_system", "power_limit")
 
 # The node slot each posted-write vocabulary entry names; the device-level
 # slots ("away", "power_limit") have no node.
-_NODE_WRITE_SLOTS: dict[WriteSlot, NodeField] = {
+_NODE_WRITE_SLOTS: dict[_WriteSlot, _NodeField] = {
     "status": "status",
     "setup": "setup",
     "prog": "prog",
 }
 
 
-def _node_write_slot(posted: PostedWrite) -> NodeField | None:
+def _node_write_slot(posted: _PostedWrite) -> _NodeField | None:
     """Return the node slot a posted write names, or ``None`` for device writes."""
     return _NODE_WRITE_SLOTS.get(posted.slot)
 
@@ -193,7 +190,7 @@ def _boost_mode_intent(body: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 class _EngineSlots:
-    """``SlotReader`` over the engine store: the merge base for setup/prog.
+    """``_SlotReader`` over the engine store: the merge base for setup/prog.
 
     A REST read lags a successful write by several seconds
     (hass-smartbox docs/api-contract.md §5.4), so a write merges over the body the store
@@ -246,7 +243,7 @@ class _VerificationTarget:
 
     reader: Callable[[str, NodeRef], Awaitable[dict[str, Any]]]
     node: NodeRef
-    slot: NodeField
+    slot: _NodeField
     node_type: str
     addr: str
     base_revision: int
@@ -280,7 +277,7 @@ class SmartboxEngine:
         shared timing seam. ``feed_grace_s`` goes to the feed monitor.
         """
         self._world = WorldState()
-        self._subscribers: list[ChangeHandler] = []
+        self._subscribers: list[_ChangeHandler] = []
         self._unavailable_delay = unavailable_delay
         self._write_confirm_timeout = write_confirm_timeout
         self._write_host = write_host
@@ -349,9 +346,16 @@ class SmartboxEngine:
 
     # --- subscription ---
 
-    def subscribe(self, handler: ChangeHandler) -> None:
-        """Register a change handler (multiple allowed, order kept)."""
+    def subscribe(self, handler: _ChangeHandler) -> Callable[[], None]:
+        """Register a change handler; return its unsubscribe callable."""
         self._subscribers.append(handler)
+
+        def _unsubscribe() -> None:
+            # Already removed (double close or a caller-owned teardown).
+            with contextlib.suppress(ValueError):
+                self._subscribers.remove(handler)
+
+        return _unsubscribe
 
     # --- event handling ---
 
@@ -392,7 +396,7 @@ class SmartboxEngine:
             # notification would only drive callbacks for gone entities.
             return
         for change in changes:
-            for handler in self._subscribers:
+            for handler in list(self._subscribers):
                 try:
                     await handler(change)
                 except Exception:  # a bad handler must not kill the pump
@@ -511,7 +515,7 @@ class SmartboxEngine:
     ) -> tuple[DeviceState, list[Change]]:
         """Merge one devData payload; returns the device and its changes."""
         device = old if old is not None else DeviceState(dev_id=dev_id)
-        updates, kinds = device_slots_delta(device, dev_data)
+        updates, kinds = _device_slots_delta(device, dev_data)
         node_map, node_changes, membership_changed, additions = (
             self._merge_snapshot_nodes(dev_id, dev_data.get("nodes"), device)
         )
@@ -567,7 +571,7 @@ class SmartboxEngine:
                 continue
             if is_empty_slot(entry):
                 continue
-            key = entry_key(entry, dev_id)
+            key = _entry_key(entry, dev_id)
             if key is None:
                 malformed = True
                 continue
@@ -610,7 +614,7 @@ class SmartboxEngine:
         old = node_map.get(key) or NodeState()
         if key not in node_map:
             node_map[key] = old  # a bare record still means the node exists
-        updates = snapshot_slot_updates(old, entry)
+        updates = _snapshot_slot_updates(old, entry)
         node = old
         changes: list[Change] = []
         if updates:
@@ -618,7 +622,7 @@ class SmartboxEngine:
             node_map[key] = node
             changes = [
                 NodeChange(dev_id, key, slot, node)
-                for slot in NODE_SLOTS
+                for slot in _NODE_SLOTS
                 if slot in updates
             ]
         return self._snapshot_availability(dev_id, entry, key, node, node_map, changes)
@@ -717,7 +721,7 @@ class SmartboxEngine:
             merged = self._merge_node_power_limit_update(
                 device, segments[0], segments[1], payload
             )
-        elif len(segments) == _NODE_PATH_LEN and segments[2] in NODE_SLOTS:
+        elif len(segments) == _NODE_PATH_LEN and segments[2] in _NODE_SLOTS:
             merged = self._merge_node_update(
                 device, segments[0], segments[1], segments[2], payload
             )
@@ -736,7 +740,7 @@ class SmartboxEngine:
         device: DeviceState,
         node_type: str,
         addr: str,
-        slot: NodeField,
+        slot: _NodeField,
         body: Mapping[str, Any],
     ) -> tuple[DeviceState, list[Change]] | None:
         """FULL-body replacement of one node slot; ``None`` when nothing changed.
@@ -828,7 +832,7 @@ class SmartboxEngine:
             return None
         if segments == ["mgr", "nodes"]:
             return self._merge_nodes_frame(dev_id, device, body)
-        slot = DEVICE_UPDATE_PATHS.get(tuple(segments))
+        slot = _DEVICE_UPDATE_PATHS.get(tuple(segments))
         if slot is None or (
             segments == ["htr_system", "setup"] and "power_limit" not in body
         ):
@@ -847,8 +851,8 @@ class SmartboxEngine:
             # over the stored dict, never a wholesale replacement.
             value = {**device.away, **body}
         else:
-            value = device_update_value(slot, body)
-        if value is MALFORMED:
+            value = _device_update_value(slot, body)
+        if value is _MALFORMED:
             _LOGGER.warning("Update %r body unusable; ignoring", "/".join(segments))
             return None
         current: Any = getattr(device, slot)
@@ -879,7 +883,7 @@ class SmartboxEngine:
                 continue
             if is_empty_slot(entry):
                 continue
-            key = entry_key(entry, dev_id)
+            key = _entry_key(entry, dev_id)
             if key is None:
                 malformed = True
                 continue
@@ -1075,126 +1079,8 @@ class SmartboxEngine:
             dev_id, node, lambda api: api.set_runback(dev_id, node, enabled)
         )
 
-    async def _set_storage_boost(
-        self,
-        dev_id: str,
-        node: NodeRef,
-        state: NodeState | None,
-        on: bool,
-        temperature: float | None,
-        time_minutes: int | None,
-    ) -> None:
-        """Write the storage ``/boost`` path (Helki 1C/2E)."""
-        units = (
-            (state.status.get("units") if state is not None else None)
-            or (state.setup.get("units") if state is not None else None)
-            or "C"
-        )
-        if not on:
-            await self.set_boost_legacy(dev_id, node, on=False)
-            operational = (
-                state.setup.get("operational_mode") if state is not None else None
-            )
-            mode = "manual" if operational == 1 else "auto"
-            await self.set_storage_mode(dev_id, node, mode=mode)
-            return
-        extra = state.setup.get("extra_options") if state is not None else None
-        extra = extra if isinstance(extra, Mapping) else {}
-        if temperature is None:
-            temperature = parse_number_or_none(
-                state.status.get("stemp") if state is not None else None
-            )
-            if temperature is None:
-                extra_temp = parse_number_or_none(extra.get("boost_temp"))
-                if extra_temp is not None:
-                    version = parse_number_or_none(extra.get("version"))
-                    if (
-                        units == "F"
-                        and version is not None
-                        and version >= _EXTRA_OPTIONS_CELSIUS_VERSION
-                    ):
-                        extra_temp = node_units_to_celsius(extra_temp, "F")
-                    temperature = extra_temp
-            if temperature is None:
-                temperature = (
-                    20.0 if units == "C" else celsius_to_node_units(20.0, units)
-                )
-        if time_minutes is None:
-            parsed_minutes = parse_number_or_none(extra.get("boost_time"))
-            time_minutes = int(parsed_minutes) if parsed_minutes is not None else 60
-        await self.set_boost_legacy(
-            dev_id,
-            node,
-            on=True,
-            temperature=temperature,
-            time_minutes=int(time_minutes),
-            units=units,
-        )
-        return
-
-    async def set_boost(
-        self,
-        dev_id: str,
-        node: NodeRef,
-        on: bool,
-        *,
-        temperature: float | None = None,
-        time_minutes: int | None = None,
-        legacy: bool = False,
-    ) -> None:
-        """Write boost, choosing the path the unit's controller family uses.
-
-        ``boost_config`` 3 (FULL) uses ``/boost_mode``; 1 and 2 use the legacy
-        path. The legacy activation writes the temperature/time into the setup
-        and then sets the status flag. ``legacy=True`` forces that path for the
-        Tevolve triac family, whose controller overrides activation even when
-        the config is FULL. Storage ``acm`` always uses ``/boost``.
-        """
-        state = self.node(dev_id, node_key(node.node_type, node.addr))
-        if node.node_type == "acm":
-            await self._set_storage_boost(
-                dev_id, node, state, on, temperature, time_minutes
-            )
-            return
-        config = boost_config(state.setup if state is not None else {})
-        if config == BoostConfig.FULL and not legacy:
-            await self.set_boost_mode(
-                dev_id,
-                node,
-                active=on,
-                mode="temp_and_time" if on else None,
-                temperature=temperature if on else None,
-                time_minutes=time_minutes if on else None,
-            )
-            return
-        if on and (temperature is not None or time_minutes is not None):
-            # The app's legacy activation writes the defaults into the setup
-            # (extra_options.boost_temp/boost_time) and then sets the status
-            # flag. extra_options.version >= 2 stores temperatures in Celsius;
-            # older blocks use the node's display scale.
-            options: dict[str, object] = {}
-            if temperature is not None:
-                extra_temp = temperature
-                if (
-                    state is not None
-                    and state.status.get("units") == "F"
-                    and isinstance(state.setup.get("extra_options"), Mapping)
-                ):
-                    extra = state.setup["extra_options"]
-                    version = parse_number(extra.get("version"))
-                    if (
-                        version is not None
-                        and version >= _EXTRA_OPTIONS_CELSIUS_VERSION
-                    ):
-                        extra_temp = node_units_to_celsius(temperature, "F")
-                options["boost_temp"] = f"{extra_temp:.1f}"
-            if time_minutes is not None:
-                options["boost_time"] = int(time_minutes)
-            await self._write(
-                dev_id,
-                node,
-                lambda api: api.set_extra_options(dev_id, node, options),
-            )
+    async def set_boost(self, dev_id: str, node: NodeRef, on: bool) -> None:
+        """Write the status ``boost`` flag."""
         await self._write(dev_id, node, lambda api: api.set_boost(dev_id, node, on))
 
     async def set_htr_mod_status(
@@ -1257,7 +1143,7 @@ class SmartboxEngine:
             "eco_temp": eco_temp,
             "comf_temp": comf_temp,
         }
-        sanitized = sanitize_prog_temps(
+        sanitized = _sanitize_prog_temps(
             state,
             values,
             changed=changed,
@@ -1355,7 +1241,7 @@ class SmartboxEngine:
         if not isinstance(units, str):
             return
         current: dict[str, float | None] = {}
-        for key in PROG_TEMP_KEYS:
+        for key in _PROG_TEMP_KEYS:
             try:
                 current[key] = parse_number(state.status.get(key))
             except SmartboxError:
@@ -1440,7 +1326,7 @@ class SmartboxEngine:
         """Arm the confirmation at the POST, merge the posted body, notify.
 
         The op names the request it sent (path, body, node, slot) on the
-        ``PostedWrite`` handed to the arming hook, which fires immediately
+        ``_PostedWrite`` handed to the arming hook, which fires immediately
         before the POST goes out: the echo the server pushes while the POST is
         in flight still confirms THIS write, and a merge's own read stays
         outside the window.
@@ -1467,13 +1353,13 @@ class SmartboxEngine:
         # This write's own arming, as ``(node key, generation)``: the
         # generation lets it prove later that the pending it disarms is its own.
         armed: tuple[str, int] | None = None
-        posted: PostedWrite | None = None
+        posted: _PostedWrite | None = None
         # The store revision the POST was built from. A frame that lands
         # while the request is in flight is authoritative; the optimistic
         # merge must not write the older client body back over it.
         base_revision: int | None = None
 
-        def _on_post(sent: PostedWrite) -> None:
+        def _on_post(sent: _PostedWrite) -> None:
             nonlocal armed, posted, base_revision
             posted = sent
             base_revision = self._revision_for_post(dev_id, sent)
@@ -1497,7 +1383,9 @@ class SmartboxEngine:
                 self._refresh_own_write(dev_id, *armed)
             await self._merge_posted_write(posted, armed, base_revision)
 
-    def _arm_for_post(self, dev_id: str, posted: PostedWrite) -> tuple[str, int] | None:
+    def _arm_for_post(
+        self, dev_id: str, posted: _PostedWrite
+    ) -> tuple[str, int] | None:
         """Arm this write's confirmation as its POST goes out.
 
         Nothing is armed for a device-level write (lost semantics are
@@ -1517,7 +1405,7 @@ class SmartboxEngine:
         current = self.node(dev_id, target_key)
         if current is None:
             return None
-        slot: NodeField
+        slot: _NodeField
         if posted.slot == "boost_mode":
             # The confirming frame is a status frame carrying boost/boost_mode.
             slot = "status"
@@ -1529,7 +1417,7 @@ class SmartboxEngine:
             return None
         else:
             slot = target_slot
-            changed = write_intent(slot, current, posted.body)
+            changed = _write_intent(slot, current, posted.body)
         if not changed:
             return None
         # Status/setup writes carry exactly the keys they changed; a prog echo
@@ -1552,7 +1440,7 @@ class SmartboxEngine:
         key = "" if node is None else node_key(node.node_type, node.addr)
         return self._write_locks.setdefault((dev_id, key), asyncio.Lock())
 
-    def _revision_for_post(self, dev_id: str, posted: PostedWrite) -> int | None:
+    def _revision_for_post(self, dev_id: str, posted: _PostedWrite) -> int | None:
         """Return the store revision the posted body was merged over."""
         if posted.node is None:
             device = self.device(dev_id)
@@ -1572,7 +1460,7 @@ class SmartboxEngine:
 
     async def _merge_posted_write(
         self,
-        posted: PostedWrite | None,
+        posted: _PostedWrite | None,
         armed: tuple[str, int] | None,
         base_revision: int | None,
     ) -> None:
@@ -1628,7 +1516,7 @@ class SmartboxEngine:
             changes = self._optimistic_legacy_boost_merge(dev_id, key, posted.body)
         else:
             slot = _node_write_slot(posted)
-            if slot is None:  # pragma: no cover - WriteSlot is a closed union
+            if slot is None:  # pragma: no cover - _WriteSlot is a closed union
                 _LOGGER.warning(
                     "Optimistic merge: unmodeled write slot %r; skipping",
                     posted.slot,
@@ -1666,7 +1554,7 @@ class SmartboxEngine:
         return device
 
     def _optimistic_device_merge(
-        self, dev_id: str, slot: WriteSlot, body: Mapping[str, Any]
+        self, dev_id: str, slot: _WriteSlot, body: Mapping[str, Any]
     ) -> list[Change]:
         """Merge a posted device-level body into its device slot."""
         if slot == "away":
@@ -1674,13 +1562,13 @@ class SmartboxEngine:
         if slot == "power_limit":
             return self._optimistic_power_limit(dev_id, body)
         _LOGGER.warning("Optimistic merge: unmodeled write slot %r; skipping", slot)
-        return []  # pragma: no cover - WriteSlot is a closed union
+        return []  # pragma: no cover - _WriteSlot is a closed union
 
     def _optimistic_node_merge(
         self,
         dev_id: str,
         key: str,
-        slot: NodeField,
+        slot: _NodeField,
         body: Mapping[str, Any],
     ) -> list[Change]:
         """Optimistically merge one node slot; the node must already exist.
@@ -1745,7 +1633,7 @@ class SmartboxEngine:
         raw = body.get("power_limit")
         if raw is None:
             return []
-        value = coerce_power_limit(raw)
+        value = _coerce_power_limit(raw)
         if isinstance(value, bool) or not isinstance(value, int):
             _LOGGER.warning("Optimistic merge: unusable power_limit %r; skipping", raw)
             return []
@@ -1871,7 +1759,7 @@ class SmartboxEngine:
         self,
         dev_id: str,
         key: str,
-        slot: NodeField,
+        slot: _NodeField,
         intent: Mapping[str, Any] | None,
         *,
         body: Mapping[str, Any] | None = None,
@@ -1995,7 +1883,7 @@ class SmartboxEngine:
             return []
 
         dev_id, key = due.dev_id, due.node_key
-        await timing.sleep(WRITE_VERIFY_SETTLE_SECONDS)
+        await timing.sleep(_WRITE_VERIFY_SETTLE_SECONDS)
         try:
             body = await target.reader(dev_id, target.node)
         except Exception as err:  # noqa: BLE001 - an optional check must not propagate
@@ -2039,7 +1927,7 @@ class SmartboxEngine:
 
     @staticmethod
     def _verification_body(
-        body: object, slot: NodeField, dev_id: str, key: str
+        body: object, slot: _NodeField, dev_id: str, key: str
     ) -> Mapping[str, Any] | None:
         """Return a usable verification body, or ``None`` for no evidence."""
         if not isinstance(body, Mapping) or not body:
@@ -2060,7 +1948,7 @@ class SmartboxEngine:
     @staticmethod
     def _write_applied(
         intent: Mapping[str, Any] | None,
-        slot: NodeField | None,
+        slot: _NodeField | None,
         body: Mapping[str, Any],
     ) -> bool:
         """Whether a verification GET carries every value the write set."""

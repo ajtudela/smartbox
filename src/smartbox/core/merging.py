@@ -29,31 +29,25 @@ from ..protocol.values import (
     thermostat_days_equal,
     thermostat_prog_days,
 )
-from .state import NODE_SLOTS, DeviceField, DeviceState, NodeState, node_key
+from .state import _NODE_SLOTS, DeviceState, NodeState, _DeviceField, node_key
 
 __all__ = [
-    "DEVICE_UPDATE_PATHS",
-    "MALFORMED",
-    "PROG_TEMP_KEYS",
+    "EXTRA_OPTIONS_CELSIUS_VERSION",
     "boost_config",
-    "coerce_power_limit",
-    "device_slots_delta",
-    "device_update_value",
-    "entry_key",
     "is_empty_slot",
     "max_stemp_limit_node",
     "parse_max_stemp_limit",
-    "sanitize_prog_temps",
-    "snapshot_slot_updates",
     "valid_power_limit",
-    "write_intent",
 ]
 
 _LOGGER = logging.getLogger(__name__)
 
-# device-level update path -> DeviceField slot (the body shape is
-# resolved per slot by device_update_value)
-DEVICE_UPDATE_PATHS: dict[tuple[str, ...], DeviceField] = {
+#: ``extra_options`` stores temperatures in Celsius from this version onward.
+EXTRA_OPTIONS_CELSIUS_VERSION = 2
+
+# device-level update path -> _DeviceField slot (the body shape is
+# resolved per slot by _device_update_value)
+_DEVICE_UPDATE_PATHS: dict[tuple[str, ...], _DeviceField] = {
     ("connected",): "connected",
     ("mgr", "away_status"): "away",
     ("htr_system", "power_limit"): "power_limit",
@@ -64,8 +58,8 @@ DEVICE_UPDATE_PATHS: dict[tuple[str, ...], DeviceField] = {
     ("htr_system", "setup"): "power_limit",
 }
 
-# Returned by device_update_value for a body that cannot become a slot value.
-MALFORMED = object()
+# Returned by _device_update_value for a body that cannot become a slot value.
+_MALFORMED = object()
 
 
 def _copy_dict(value: object) -> dict[str, Any] | None:
@@ -88,7 +82,7 @@ def boost_config(setup: Mapping[str, Any]) -> int:
     return int(value)
 
 
-PROG_TEMP_KEYS = ("ice_temp", "eco_temp", "comf_temp")
+_PROG_TEMP_KEYS = ("ice_temp", "eco_temp", "comf_temp")
 _PROG_OFFSET_C = 0.5
 _GLOBAL_MIN_C = 5.0
 _GLOBAL_MAX_C = 30.0
@@ -119,7 +113,7 @@ def max_stemp_limit_node(state: NodeState | None) -> float | None:
     limit = parse_max_stemp_limit(state.setup.get("max_stemp_limit"))
     if limit is None:
         return None
-    units = state.status.get("units")
+    units = state.status.get("units") or state.setup.get("units")
     if units == "F":
         return celsius_to_node_units(limit, "F")
     return limit
@@ -144,12 +138,12 @@ def _prog_bounds(
     offset = max(1.0, offset_c * 9 / 5) if units == "F" else offset_c
     limit = max_stemp_limit_node(state)
     if bounds_c is not None:
-        missing = set(PROG_TEMP_KEYS) - set(bounds_c)
+        missing = set(_PROG_TEMP_KEYS) - set(bounds_c)
         if missing:
             msg = f"bounds_c is missing profiles: {sorted(missing)}"
             raise ValueError(msg)
         bounds: dict[str, tuple[float, float]] = {}
-        for key in PROG_TEMP_KEYS:
+        for key in _PROG_TEMP_KEYS:
             low_c, high_c = bounds_c[key]
             low = celsius_to_node_units(low_c, units)
             high = celsius_to_node_units(high_c, units)
@@ -177,23 +171,23 @@ def _order_prog_values(
     result: dict[str, float | None], offset: float, changed: str | None
 ) -> None:
     """Apply the app's neighbor passes, exempting the changed profile."""
-    for index in range(len(PROG_TEMP_KEYS) - 2, -1, -1):
-        key = PROG_TEMP_KEYS[index]
-        upper_key = PROG_TEMP_KEYS[index + 1]
+    for index in range(len(_PROG_TEMP_KEYS) - 2, -1, -1):
+        key = _PROG_TEMP_KEYS[index]
+        upper_key = _PROG_TEMP_KEYS[index + 1]
         lower, upper = result[key], result[upper_key]
         if key == changed or lower is None or upper is None:
             continue
         result[key] = min(upper - offset, lower)
-    for index in range(1, len(PROG_TEMP_KEYS)):
-        key = PROG_TEMP_KEYS[index]
-        lower_key = PROG_TEMP_KEYS[index - 1]
+    for index in range(1, len(_PROG_TEMP_KEYS)):
+        key = _PROG_TEMP_KEYS[index]
+        lower_key = _PROG_TEMP_KEYS[index - 1]
         lower, upper = result[lower_key], result[key]
         if key == changed or lower is None or upper is None:
             continue
         result[key] = max(lower + offset, upper)
 
 
-def sanitize_prog_temps(
+def _sanitize_prog_temps(
     state: NodeState | None,
     values: Mapping[str, float | None],
     *,
@@ -217,7 +211,7 @@ def sanitize_prog_temps(
         return dict(values)
     bounds, offset = profile
     result: dict[str, float | None] = {}
-    for key in PROG_TEMP_KEYS:
+    for key in _PROG_TEMP_KEYS:
         value = values.get(key)
         if value is None:
             value = _parse(state.status.get(key))
@@ -257,7 +251,7 @@ def is_empty_slot(entry: Mapping[str, Any]) -> bool:
     return entry.get("installed") is False
 
 
-def entry_key(entry: Mapping[str, Any], dev_id: str) -> str | None:
+def _entry_key(entry: Mapping[str, Any], dev_id: str) -> str | None:
     """Canonical map key for a wire node entry; ``None`` when malformed."""
     node_type = entry.get("type")
     addr = normalize_node_addr(entry.get("addr"))
@@ -273,17 +267,17 @@ def entry_key(entry: Mapping[str, Any], dev_id: str) -> str | None:
     return node_key(node_type, str(addr))
 
 
-def device_slots_delta(
+def _device_slots_delta(
     device: DeviceState,
     dev_data: Mapping[str, Any],
-) -> tuple[dict[str, Any], list[DeviceField]]:
+) -> tuple[dict[str, Any], list[_DeviceField]]:
     """Diff the scalar device slots in a devData payload against the store.
 
     Absent/ill-typed slots are skipped (a snapshot never clears a slot by
     omission). Returns the field updates and the changed kinds.
     """
     updates: dict[str, Any] = {}
-    kinds: list[DeviceField] = []
+    kinds: list[_DeviceField] = []
     connected = dev_data.get("connected")
     if isinstance(connected, bool) and connected != device.connected:
         updates["connected"] = connected
@@ -301,7 +295,7 @@ def device_slots_delta(
     return updates, kinds
 
 
-def coerce_power_limit(value: object) -> object:
+def _coerce_power_limit(value: object) -> object:
     """Return the digit-string wire form of a power limit as an int.
 
     The write and its update frame carry ``{"power_limit": "<int as string>"}``
@@ -316,7 +310,7 @@ def coerce_power_limit(value: object) -> object:
 
 def valid_power_limit(value: object) -> int | None:
     """Return a usable integer power limit, or ``None`` for malformed wire data."""
-    coerced = coerce_power_limit(value)
+    coerced = _coerce_power_limit(value)
     if isinstance(coerced, bool) or not isinstance(coerced, int):
         return None
     if coerced < 0:
@@ -346,22 +340,22 @@ def _snapshot_power_limit(htr_system: Mapping[str, Any]) -> object | None:
     return valid_power_limit(fallback)
 
 
-def device_update_value(field: DeviceField, body: Mapping[str, Any]) -> Any:  # noqa: ANN401 - raw wire passthrough
-    """Resolve an update body into a slot value; ``MALFORMED`` if unusable."""
+def _device_update_value(field: _DeviceField, body: Mapping[str, Any]) -> Any:  # noqa: ANN401 - raw wire passthrough
+    """Resolve an update body into a slot value; ``_MALFORMED`` if unusable."""
     if field == "connected":
         connected = body.get("connected")
         if not isinstance(connected, bool):
-            return MALFORMED
+            return _MALFORMED
         return connected
     if field == "power_limit":
         if "power_limit" not in body:
-            return MALFORMED
+            return _MALFORMED
         value = valid_power_limit(body["power_limit"])
-        return MALFORMED if value is None else value
+        return _MALFORMED if value is None else value
     return dict(body)  # the remaining path's body IS the slot value
 
 
-def snapshot_slot_updates(old: NodeState, entry: Mapping[str, Any]) -> dict[str, Any]:
+def _snapshot_slot_updates(old: NodeState, entry: Mapping[str, Any]) -> dict[str, Any]:
     """Return the slot bodies a snapshot node entry changes.
 
     Absent or ill-typed slots never clear a stored value, and a value-equal
@@ -370,7 +364,7 @@ def snapshot_slot_updates(old: NodeState, entry: Mapping[str, Any]) -> dict[str,
     data, so it cannot blank the last known body either.
     """
     updates: dict[str, Any] = {}
-    for slot in NODE_SLOTS:
+    for slot in _NODE_SLOTS:
         value = entry.get(slot)
         # An empty mapping is "no body", not a value: it must not blank the
         # stored slot or count as reachability (hass-smartbox docs/api-contract.md §6.6).
@@ -381,7 +375,7 @@ def snapshot_slot_updates(old: NodeState, entry: Mapping[str, Any]) -> dict[str,
     return updates
 
 
-def write_intent(  # noqa: PLR0911 - one return per wire shape
+def _write_intent(  # noqa: PLR0911 - one return per wire shape
     slot: str, current: NodeState, body: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Return the keys a posted body changes, with the values it sets.

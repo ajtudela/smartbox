@@ -9,12 +9,14 @@ from smartbox.device.settings import (
     duty_limit_options,
     duty_limit_value,
     extra_energy_indicator_available,
+    heating_indicator_available,
     max_temp_limit_available,
     pir_enabled,
     power_level_limit_available,
     priority_available,
     prog_temps_available,
     resistor_indicator_available,
+    temperature_offset_available,
     true_radiant_available,
     true_radiant_indicator_available,
     ventilation_indicator_available,
@@ -208,6 +210,15 @@ def test_e2_status_indicator_and_power_level_gates() -> None:
     assert venting_indicator_available("htr", "08250000") is False
 
     assert power_level_limit_available("acm", "08200000") is True
+    assert temperature_offset_available("acm", "08200000") is True
+    assert temperature_offset_available("acm", "08250000") is True
+    assert temperature_offset_available("acm", "082A0000") is False
+    assert temperature_offset_available("acm", "08140000") is False
+    assert temperature_offset_available("htr", "08200000") is False
+    assert heating_indicator_available("acm", "08200000") is True
+    assert heating_indicator_available("acm", "08250000") is True
+    assert heating_indicator_available("acm", "082A0000") is False
+    assert heating_indicator_available("acm", "08140000") is False
     assert power_level_limit_available("acm", "08250000") is True
     assert power_level_limit_available("acm", "082A0000") is False
     assert power_level_limit_available("acm", "08140000") is False

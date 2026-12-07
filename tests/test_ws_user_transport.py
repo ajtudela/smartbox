@@ -245,6 +245,27 @@ async def test_all_data_sent_on_open(sleeps, session):
     await asyncio.wait_for(run_task, 2)
 
 
+async def test_raw_observer_sees_literal_text_and_malformed_frames(sleeps, session):
+    """The observer receives exactly what the socket sent, before parsing."""
+    seen: list[str] = []
+
+    async def raw(text: str) -> None:
+        seen.append(text)
+
+    malformed = "{not json"
+    unknown = json.dumps({"event": "unknown"})
+    snapshot = json.dumps({"event": "all_data", "data": []})
+    session.enqueue(
+        FakeWS([("text", malformed), ("text", unknown), ("text", snapshot)])
+    )
+    transport, _ts, _events = make_transport(session, on_raw_frame=raw)
+    run_task = asyncio.create_task(transport.run())
+    await until(lambda: len(seen) == 3)
+    await asyncio.wait_for(transport.close(), 2.0)
+    await asyncio.wait_for(run_task, 2.0)
+    assert seen == [malformed, unknown, snapshot]
+
+
 async def test_snapshot_dispatch_unwraps_data_key(sleeps, session):
     homes = [
         {"home_id": "h1", "devs": [{"dev_id": "d1", "devData": {"mtemp": "190"}}]},
@@ -1229,3 +1250,12 @@ async def test_a_scalar_update_body_reaches_the_core(sleeps, session):
         with contextlib.suppress(asyncio.CancelledError):
             await run_task
         await transport.close()
+
+
+async def test_raw_observer_failure_is_isolated(session) -> None:
+    async def raw(_text: str) -> None:
+        msg = "observer failed"
+        raise RuntimeError(msg)
+
+    transport, _ts, _events = make_transport(session, on_raw_frame=raw)
+    assert await transport._handle_text('{"event": "all_data", "data": []}') is True

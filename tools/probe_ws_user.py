@@ -48,8 +48,6 @@ import time
 from typing import Any, cast
 
 import aiohttp
-
-from smartbox import AsyncSmartboxSession
 from smartbox.error import (
     APIUnavailableError,
     InvalidAuthError,
@@ -58,6 +56,8 @@ from smartbox.error import (
 )
 from smartbox.reseller import AvailableResellers
 from smartbox.ws_user import _PROBE_UNSUPPORTED_STATUSES, build_ws_user_url
+
+from smartbox import AsyncSmartboxSession
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 REQUIRED_KEYS = ("SMARTBOX_API_NAME", "SMARTBOX_USERNAME", "SMARTBOX_PASSWORD")

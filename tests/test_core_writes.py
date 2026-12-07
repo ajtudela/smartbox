@@ -19,6 +19,7 @@ from smartbox.protocol import timing
 from smartbox.protocol.client import NodeRef
 from smartbox.protocol.errors import SmartboxError, TransportUnavailableError
 from smartbox.protocol.events import Snapshot
+from smartbox.session import SessionWrites
 from tests.fake_api import FakeSmartbox
 from tests.fake_transport import FakeTransport
 from tests.utils import armed_deadlines
@@ -598,8 +599,9 @@ async def test_full_boost_uses_the_boost_mode_endpoint():
     engine, _recorder, _fake, transport = await make_host_engine(
         host, setup={"factory_options": {"boost_config": 3}}
     )
+    writes = SessionWrites(engine)
     try:
-        await engine.set_boost(
+        await writes.set_boost(
             "dev1", NODE_REF, on=True, temperature=21.5, time_minutes=120
         )
         assert host.posts == [
@@ -620,7 +622,7 @@ async def test_full_boost_uses_the_boost_mode_endpoint():
         )
         assert armed_deadlines(engine, "write") == []
 
-        await engine.set_boost("dev1", NODE_REF, on=False)
+        await writes.set_boost("dev1", NODE_REF, on=False)
         assert host.posts[-1] == (
             "devs/dev1/htr/2/boost_mode",
             {"active": False},
@@ -636,8 +638,9 @@ async def test_set_temp_and_time_boost_rewrites_the_setup_then_the_status():
     engine, _recorder, _fake, _transport = await make_host_engine(
         host, setup={"factory_options": {"boost_config": 2}}
     )
+    writes = SessionWrites(engine)
     try:
-        await engine.set_boost(
+        await writes.set_boost(
             "dev1", NODE_REF, on=True, temperature=21.0, time_minutes=60
         )
         assert [path for path, _body in host.posts] == [
@@ -663,11 +666,12 @@ async def test_set_temp_and_time_boost_encodes_version_two_as_celsius():
             "extra_options": {"version": 2},
         },
     )
+    writes = SessionWrites(engine)
     try:
         await transport.deliver_update(
             "dev1", "/htr/2/status", {**STATUS, "units": "F"}
         )
-        await engine.set_boost(
+        await writes.set_boost(
             "dev1", NODE_REF, on=True, temperature=70.0, time_minutes=60
         )
         assert host.posts[0][1]["extra_options"] == {
@@ -685,8 +689,9 @@ async def test_forced_legacy_boost_uses_setup_even_at_config_three():
     engine, _recorder, _fake, _transport = await make_host_engine(
         host, setup={"factory_options": {"boost_config": 3}}
     )
+    writes = SessionWrites(engine)
     try:
-        await engine.set_boost(
+        await writes.set_boost(
             "dev1",
             NODE_REF,
             on=True,
@@ -710,8 +715,9 @@ async def test_legacy_boost_parameters_are_written_without_a_config():
     engine, _recorder, _fake, _transport = await make_host_engine(
         host, setup={"units": "C"}
     )
+    writes = SessionWrites(engine)
     try:
-        await engine.set_boost(
+        await writes.set_boost(
             "dev1", NODE_REF, on=True, temperature=20.0, time_minutes=60
         )
         assert [path for path, _body in host.posts] == [
@@ -732,14 +738,15 @@ async def test_storage_boost_uses_the_legacy_endpoint_then_restores_the_mode():
         status={"sync_status": "ok", "units": "C", "boost": True, "mode": "auto"},
         setup={"operational_mode": 1, "units": "C"},
     )
+    writes = SessionWrites(engine)
     try:
-        await engine.set_boost("dev1", acm, on=False)
+        await writes.set_boost("dev1", acm, on=False)
         assert host.posts == [
             ("devs/dev1/acm/1/boost", {"boost": False}),
             ("devs/dev1/acm/1/mode", {"mode": "manual"}),
         ]
 
-        await engine.set_boost("dev1", acm, on=True, temperature=20.0, time_minutes=60)
+        await writes.set_boost("dev1", acm, on=True, temperature=20.0, time_minutes=60)
         assert host.posts[-1] == (
             "devs/dev1/acm/1/boost",
             {"boost": True, "boost_time": 60, "stemp": "20.0", "units": "C"},
@@ -1972,9 +1979,10 @@ async def test_legacy_boost_omits_extra_options_and_still_activates():
             "extra_options": {"boost_temp": "21.0", "boost_time": 60},
         },
     )
+    writes = SessionWrites(engine)
     try:
         await transport.deliver_update("dev1", "/htr/2/version", {"pid": "0102"})
-        await engine.set_boost(
+        await writes.set_boost(
             "dev1", NODE_REF, on=True, temperature=21.0, time_minutes=60
         )
         assert "extra_options" not in host.posts[0][1]
@@ -2054,8 +2062,8 @@ async def test_engine_write_wrappers_delegate_to_the_named_api_calls(monkeypatch
         ),
         (
             {"sync_status": "ok", "units": "F"},
-            {"units": "F", "extra_options": {"version": 2, "boost_temp": "71.6"}},
-            {"stemp": "22.0", "boost_time": 60, "units": "F"},
+            {"units": "F", "extra_options": {"version": 2, "boost_temp": "22.0"}},
+            {"stemp": "72.0", "boost_time": 60, "units": "F"},
         ),
     ],
 )
@@ -2066,8 +2074,9 @@ async def test_storage_boost_derives_missing_parameters(status, setup, expected)
     engine, _recorder, _fake, _transport = await make_host_engine(
         host, node=acm, status=status, setup=setup
     )
+    writes = SessionWrites(engine)
     try:
-        await engine.set_boost("dev1", acm, on=True)
+        await writes.set_boost("dev1", acm, on=True)
         assert host.posts[-1][1] == {"boost": True, **expected}
     finally:
         await engine.stop()

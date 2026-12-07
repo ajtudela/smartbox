@@ -13,6 +13,7 @@ from smartbox.device.codes import (
     accepts_extra_options,
     codes_for_limits,
     product_code,
+    supports_duty_cycle,
 )
 from smartbox.device.control_modes import ACTUATION, EXPLICIT_FAMILY
 from smartbox.device.profile import (
@@ -119,10 +120,10 @@ def test_control_mode_catalogue_matches_the_fixture() -> None:
     assert list(control_modes.HTR_WIRE) == modes["htr_wire"]
     assert list(control_modes.STORAGE_WIRE) == modes["storage_wire"]
     assert list(control_modes.HTR_TRIAC_UI) == modes["htr_triac_ui"]
-    assert list(control_modes.HTR_RELAY_UI) == modes["htr_relay_ui"]
-    assert list(control_modes.HYSTERESIS_ONLY_UI) == modes["hysteresis_only_ui"]
+    assert list(control_modes._HTR_RELAY_UI) == modes["htr_relay_ui"]
+    assert list(control_modes._HYSTERESIS_ONLY_UI) == modes["hysteresis_only_ui"]
     assert modes["labels_c"] == control_modes.MODE_LABELS_C
-    assert modes["labels_f"] == control_modes.MODE_LABELS_F
+    assert modes["labels_f"] == control_modes._MODE_LABELS_F
     # The factory's heating switch has no UNKNOWN/power-meter case; those
     # codes must fall through to the node-type default.
     assert {"00", "03", "22"}.isdisjoint(EXPLICIT_FAMILY)
@@ -173,3 +174,8 @@ def test_extra_options_flag_matches_the_write_layer() -> None:
         "12",
     ]:
         assert accepts_extra_options(pid) is WriteApi.supports_extra_options(pid), pid
+
+
+def test_duty_cycle_is_heater_only() -> None:
+    assert supports_duty_cycle("htr") is True
+    assert supports_duty_cycle("acm") is False
