@@ -818,7 +818,7 @@ wheels = [
 
 [[package]]
 name = "smartbox"
-version = "3.3.0rc3"
+version = "3.3.0rc4"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
