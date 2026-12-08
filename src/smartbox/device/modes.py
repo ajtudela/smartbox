@@ -46,11 +46,15 @@ def lock_kind(
     ``int`` means the status field is 0/1/2 (UNBLOCKED / LOCALLY_BLOCKED /
     REMOTELY_BLOCKED) and the write must carry an integer. ``bool`` is the
     base ElectricHeater/Haverland settings path. Storage, the WiFi/ATC chain,
-    code 47 and Haverland 1D at fw 1.7+ always write integers; the Helki/Lhz
-    heater chain follows the app's ``getKeyboardLockPayload``, which writes
-    integers only when ``factory_options.super_lock_available`` is set. The
-    family decides; the live status type only decodes values, so a lost node
-    at discovery does not switch a known integer-lock unit to a boolean write.
+    code 47 and Haverland 1D at fw 1.7+ always write integers. The Helki/Lhz
+    heater chain has two vendor paths: its quick-lock ``setLock`` writes the
+    integer enum from fw 1.7 even without the flag, while the settings
+    ``getKeyboardLockPayload`` writes the enum whenever
+    ``factory_options.super_lock_available`` is set. The union of those rules
+    keeps both the live HJM 0132 behaviour and the super-lock settings surface.
+    The family decides; the live status type only decodes values, so a lost
+    node at discovery does not switch a known integer-lock unit to a boolean
+    write.
     """
     code = product_code(pid)
     if (
@@ -69,7 +73,7 @@ def lock_kind(
         super_lock = isinstance(factory, Mapping) and bool(
             factory.get("super_lock_available")
         )
-        return "int" if super_lock else "bool"
+        return "int" if firmware_at_least(fw_version, "1.7") or super_lock else "bool"
     return "bool"
 
 

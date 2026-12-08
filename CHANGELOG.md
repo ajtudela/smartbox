@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.3.0rc4
+
+### Fixes
+
+* `device.modes.lock_kind` now follows the Helki heater quick-lock `setLock`
+  path as well as the settings row: those nodes use the integer enum from
+  firmware 1.7, and keep the `factory_options.super_lock_available` branch for
+  the settings payload. This fixes the ignored boolean lock writes on HJM
+  `0132` firmware 1.8 units, which serve `locked: 0` and accept only `0`/`1`/`2`.
+
 ## 3.3.0rc3
 
 ### Compatibility notes

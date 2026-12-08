@@ -21,7 +21,11 @@ from smartbox.device.profile import (
 def test_lock_kinds_follow_the_controller_payload() -> None:
     flag = {"factory_options": {"super_lock_available": True}}
     assert lock_kind("htr", "01320000", "1.9", flag) == "int"
-    assert lock_kind("htr", "01320000", "1.9", {}) == "bool"
+    assert lock_kind("htr", "01320000", "1.9", {}) == "int"
+    assert lock_kind("htr", "01320000", "1.8.0", {}) == "int"
+    assert lock_kind("htr", "01320000", "1.7.0", {}) == "int"
+    assert lock_kind("htr", "01320000", "1.6.0", {}) == "bool"
+    assert lock_kind("htr", "01320000", "1.6.0", flag) == "int"
     assert lock_kind("htr", "011D0000", "1.6.0") == "bool"
     assert lock_kind("htr", "011D0000", "1.7.0") == "int"
     assert lock_kind("htr", "01470000", "1.6.0") == "int"
