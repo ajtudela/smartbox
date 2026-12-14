@@ -1,446 +1,78 @@
 # Changelog
 
-## 3.3.0rc4
-
-### Fixes
-
-* `device.modes.lock_kind` now follows the Helki heater quick-lock `setLock`
-  path as well as the settings row: those nodes use the integer enum from
-  firmware 1.7, and keep the `factory_options.super_lock_available` branch for
-  the settings payload. This fixes the ignored boolean lock writes on HJM
-  `0132` firmware 1.8 units, which serve `locked: 0` and accept only `0`/`1`/`2`.
-
-## 3.3.0rc3
+## 3.3.0 (2026-12-14)
 
 ### Compatibility notes
 
-* The `smartbox.device` facade no longer re-exports the concrete controller
-  strategies, the gates the aggregate supersedes (`check_boost`,
-  `check_htr_mod_status`, `check_legacy_boost`, `check_storage_mode`,
-  `check_target_charge`, `check_thermostat_prog`) or
-  `control_mode_available`. They stay in their modules for first-party code.
-  The facade gains `SettingsShape`, `StorageShape` and `HtrModPolicy`.
-* The `smartbox.protocol` facade drops `VALID_MODES`, `build_ws_url`,
-  `format_setpoint`, `jwt_account_matches` and `jwt_user_id`, and gains
-  `node_path`, `parse_number_or_none`, `normalize_prog`,
-  `celsius_to_node_units` and `node_units_to_celsius` — the helpers the
-  consumers actually use.
-* Module `__all__` declarations now list only the names the curated facades or
-  the consumers use. These module-level names were renamed private and direct
-  imports of the old names must be updated:
-  `protocol.reseller.SMARTBOX_GENERIC_BASIC_AUTH` →
-  `_SMARTBOX_GENERIC_BASIC_AUTH`, `protocol.paths.encode_segment` →
-  `_encode_segment`, `protocol.ws_user.classify_ws_status` →
-  `_classify_ws_status`, `protocol.values.validate_units` → `_validate_units`,
-  `protocol.writes.PostedWrite`/`SlotReader`/`WriteSlot` → underscored
-  equivalents, `core.state.NodeField`/`DeviceField`/`NODE_SLOTS` → underscored,
-  `core.engine.ChangeHandler` → `_ChangeHandler`,
-  `core.merging.coerce_power_limit` → `_coerce_power_limit`,
-  `device.profile.PROFILES_WITH_OFF`/`HAVERLAND_CODES`/
-  `HAVERLAND_HTR_MOD_CODES`/`TEVOLVE_RELAY_CODES`/`THERMOSTAT_CODES` → their
-  underscored equivalents, `device.profile.is_htr_mod_code` →
-  `_is_htr_mod_code`, `device.settings.node_power_limit_available` →
-  `_node_power_limit_available`, and `device.settings.DUTY_LIMIT_OFF` →
-  `_DUTY_LIMIT_OFF`.
-* `SmartboxSession` keeps one spelling for its live reads and replay seam:
-  `node`, `device` and `ingest_event`. The alias methods (`node_state`,
-  `device_state`, `handle_event`) and the redundant `capabilities`/
-  `boost_options` projections are removed; consumers resolve those from
-  `facts`. `discovery_facts` is removed (use `catalog.facts`), and the
-  `supervise`/`stop` low-level seams are gone (construct the session with its
-  transport and call `resume`/`close`). `DeviceCatalog` drops the unused
-  `with_home`/`without_home` mutators, `nodes_for` and
-  `NodeEntry.display_name`.
-* `smartbox.device.controller` is one concrete, stateless `Controller` carrying
-  the behavioural family label; the empty family subclasses are gone, and the
-  pure `boost_plan`/`runback_plan` forwarders move to the module planners
-  `plan_boost`/`plan_runback`.
-  `Capabilities.limits` is removed in favour of `Capabilities.profile.limits`;
-  the aggregate also drops the unread `family`, `easy` and `runback` fields
-  (`check_easy`/`check_runback` stay public). `Capabilities.boost` now reports
-  every boost path (including storage) and its `path`; the status-flag gate is
-  `check_status_boost`. `Capabilities.profile.temperature_surface` carries the
-  classic-accumulator/NO_PROBES rule. `DeviceCatalog` no longer
-  models homes (`HomeEntry` and the home diff fields are gone) and
-  `CatalogDiff` reports only device/node additions and removals. `connect`
-  drops its unused client/transport factory options and opens no separate
-  websocket probe: the supervised transport's first handshake is the
-  capability check. `DeviceCatalog.facts` now takes only the optional live
-  `NodeState`; its unused keyword overrides are gone. `SmartboxSession.create`,
-  `replace_catalog`, `create_client` and the `catalog_from_snapshot` helper
-  are removed; `connect` builds the client and transport and is the single
-  session entry point. The
-  `check_storage_ui_mode_available` alias is removed in favour of
-  `check_storage_ui_mode`. `SessionWrites` is now the domain command boundary:
-  it drops the wire-level `set_boost_legacy`/`set_storage_mode`/
-  `engage_modified_auto`/`set_htr_mod_status`/`set_lock_endpoint` mirrors
-  (the engine keeps all five), adds `set_profile`, `set_storage_intent`, and
-  `apply_boost_plan`, and orchestrates setpoint/mode/lock/boost/EASY-RUNBACK/
-  max-limit/programme writes from the session's merged `NodeFacts`.
-  `SmartboxEngine.set_boost` is now the status-flag wire primitive
-  `(dev_id, node, on)` and no longer accepts `temperature`, `time_minutes`, or
-  `legacy` keyword arguments (direct engine callers pass only `on` or route
-  through `SessionWrites.set_boost` / `smartbox.device.resolve_boost_write`).
-  All node-addressed session reads (`DeviceCatalog.node`/`without_node`/`facts`,
-  `SmartboxSession.node`/`facts`/`view`/`node_power`/`node_samples`) and all
-  `SessionWrites` node methods now accept `NodeTarget` (`NodeRef | str`).
-  `SmartboxSession.subscribe` returns an unsubscribe callable and `close`
-  clears subscribers. `CatalogChanged.complete` marks an incomplete catalog;
-  removals from an incomplete read are not evidence. `refresh_catalog` is
-  serialized and keeps engine-held entries when a REST snapshot lags.
-  `replay_membership_nodes` is add-only: it unions the REST list with the
-  engine's current keys.
+* This is a minor release. The supported public surface is the four package
+  facades: `smartbox.protocol`, `smartbox.core`, `smartbox.device` (new) and
+  `smartbox.session` (new). Module-level names that moved to implementation
+  details during the RC line are underscored; direct imports of the old names
+  must be updated. The exact rename list is preserved in the `v3.3.0rc1` to
+  `v3.3.0rc4` pre-release notes on GitHub.
+* `SmartboxSession` replaces the old session/update-manager composition:
+  `node`, `device` and `ingest_event` are the live-read and replay spellings;
+  the alias methods and the `capabilities`/`boost_options` projections are
+  gone. `DeviceCatalog` owns discovery, and `catalog.facts(...)` is the single
+  discovery/live precedence projection.
+* `smartbox.device.controller` is one concrete, stateless `Controller`;
+  `Capabilities` carries the structured `Check` and `profile.limits`, and the
+  pure planners live in `boost`, `runback`, `setpoint` and `schedule`.
+* `SessionWrites` is the domain command boundary; `SmartboxEngine.set_boost`
+  is the status-flag primitive and no longer accepts temperature, time or
+  legacy keyword arguments.
+* Setup POSTs omit `extra_options` for the app's legacy ElectricHeater PID
+  list; `SlotReader` gained `version()`.
+* `resolve_profile()` takes an explicit `max_limit_c`; use
+  `resolve_stored_profile()` for the stored setup ceiling.
+* CLI writes print `{path, body, dry_run}`; reads accept `-d`/`-n` and a
+  global `--json`; `node-power` is PMO-only; control-mode labels and wire
+  indices are distinct.
+* The new heater diagnostic entities are disabled by default. Upgraders from
+  an RC build may see stale diagnostic registry entries; delete them from the
+  Home Assistant entity registry if they were enabled during testing.
 
 ### Added
 
-* `smartbox.session`: the high-level composition API both adapters use.
-  `DeviceCatalog` owns devices and nodes with their discovery snapshots
-  and exposes `catalog.facts(dev_id, node_key, state)` as the single
-  discovery/live precedence projection. `SmartboxSession` composes the catalog
-  with the engine, owns the client/transport lifecycle, exposes `facts` and
-  `view` (the merged `NodeView` accessor),
-  the named `session.writes` facade,
-  `connect`/`resume`/`refresh_catalog`/`read_membership`,
-  one subscription stream carrying engine changes and `CatalogChanged` diffs,
-  and `close`. Optional `on_raw_frame` and `on_exchange` observers expose the
-  literal WS text and each REST request/response for debuggers without changing
-  the engine path (`Exchange`). `replay_membership_nodes` replays a confirmed REST node list
-  without making the adapter construct protocol events. `discover_catalog`,
-  `discover_membership` move the neutral REST reads into the library. The engine, client and transport stay implementation details of
-  the session; they remain public for non-adapter consumers.
-* `DeviceCatalog.diff(other)` and the `with_*`/`without_*` helpers describe
-  membership changes without mutating a snapshot. `facts_for(...)` composes
-  facts for setup-only gates without constructing `NodeFacts` in an adapter.
-
-* CLI debugging additions: `set-setup-key` writes one arbitrary setup key,
-  `set-prog-resolution` covers the programme-resolution pair, `node-caps`
-  prints the capability surface with refused gates, `node-power --probe`
-  performs the unverified non-PMO `/power` read for E33 while keeping the
-  default pmo-only gate, `listen --raw`/`--jsonl`
-  captures literal frames, and `doctor --check-ws` gives an explicit socket
-  verdict.
-
-* `smartbox.device.setpoint.plan_setpoint_write` and `plan_mode_write` resolve
-  a requested temperature or mode into the intent both adapters dispatch:
-  `SetpointWrite`, `AutoOverrideWrite` (modified_auto), `HtrModWrite` or
-  `ModeWrite`. The htr_mod profile arithmetic and the modified_auto gate move
-  into the library, so the HA integration and the debugger share one policy.
-  `plan_profile_write`, `is_node_off` and `profile_from_wire`/`wire_profile`
-  cover the preset/off vocabulary.
-* Device readings and projections now have one library home:
-  `power_reading`, `charge_level`, `thermostat_temperature_at`/
-  `next_thermostat_change`, `charging_slot`/`charging_days`/`ChargingSlot`,
-  `runback_max_minutes`/`runback_parameters`, `thermostat_shape`/
-  `ThermostatShape`, `NodeView.prog_resolution`, `NODE_ENERGY_TYPES`/
-  `supports_duty_cycle`, `conflicting_easy_runback`, `POWER_LIMIT_MAX`,
-  `AWAY_OFFSET_BOUNDS_C`/`_F` and `BOOST_TIME_MAX`. The protocol gains
-  `sample_counter`.
-* `NodeFacts.with_state(state)` is the single discovery/live precedence rule;
-  `DeviceCatalog.facts`, the boost planners and the adapter's runtime facts
-  call it instead of re-merging slots.
-
-* `Capabilities` carries the structured `Check` for boost, so one call both
-  gates the control and explains a refusal; `BoostShape.available` remains a
-  boolean read. The per-value checks (`check_boost_mode(mode)`, …) and the
-  EASY/RUNBACK checks stay public for gates the aggregate cannot express.
-* `smartbox.device.controller`: the capability aggregate both adapters share.
-  `controller_for(facts)` returns the stateless controller for a node's
-  behavioural family, selected by the same product-code factory rule as the
-  vendor app, and `Controller.capabilities(facts)` answers the boost path, the
-  lock shape and endpoint, the resolved profile and limits, and the
-  setting/storage gates in one call. The rules stay in the
-  reviewed tables and predicates; behaviour is pinned by
-  `tests/fixtures/device_controller_corpus.jsonl` (424 rows captured from the
-  pre-extraction functions).
-* `Controller.boost_options(facts, status)` and `BoostOptions`: the
-  status-dependent boost surface an adapter renders — activation mode, the
-  advertised modes, the combined slider gate, the runback-parameter gate and
-  the legacy flag. It replaces the integration's former status-dependent boost
-  wrapper; `Capabilities` stays identity/setup-only.
-* `Capabilities.settings` and `Capabilities.storage`: the entity-setting and
-  storage facts an adapter reads at platform setup (window/true-radiant/away,
-  indicators, duty-limit choices, priority, PIR; water/Helki/Elnur/stepped
-  kinds, UI mode and choices, readiness levels). `NodeFacts` carries the
-  optional `brand_name`, `box_power_limit_available` and discovery `status`
-  the gates and planners need, plus `is_htr_mod`, `is_htr_mod_controller` and
-  `htr_mod_policy` properties.
-  `ControllerProfile.profile_bounds(profile)` resolves the per-profile range,
-  including the htr_mod case, and `SetupView` exposes `has_no_probes` and
-  `pir_enabled`.
-* `smartbox.device.setpoint`: `target_temperature` (boost owns the target
-  before the mode is read, htr_mod reports the device's profile before the
-  programme slot, storage reports none while off), the htr_mod setpoint policy
-  — `htr_mod_setpoint_limits` in the node's unit on the integer Fahrenheit
-  grid, `snap_to_grid` and `eco_split`. The clock for
-  the programme fallback is an argument; a missing status key raises `KeyError`
-  naming the key, so a consumer keeps its own report link.
-* `smartbox.device.schedule`: the wire's time rules, moved from the
-  integration's `mapping.py` — `current_prog_profile` and `next_prog_change`
-  (Sunday-first day keys, slot length from the day array), `rtc_time_to_datetime`
-  (zero-indexed month, caller's timezone) and `boost_end_datetime` (home-local
-  minute of day, next occurrence). Malformed values read as None; the clock and
-  timezone are arguments, so the library never assumes a home timezone.
-* `smartbox.device.boost`: `plan_boost(facts, prefs=None)` and
-  `plan_runback(facts, prefs=None)` resolve the vendor's activation frame —
-  style, temperature in the node's display unit, duration, legacy flag — from
-  the merged `NodeFacts` (callers merge live state with `facts.with_state` or
-  `session.facts`) and the user's `BoostPreferences` (always Celsius). A
-  refusal raises `BoostPlanError` with stable `kind` and `reason` parts, so a
-  consumer maps `f"{kind}_{reason}"` to its own message and passes `detail` as
-  the placeholders. A node that is not in the engine store plans from the
-  discovery status and setup carried by `NodeFacts`. The slider rules
-  (`BOOST_TIME_MIN/STEP`, `RUNBACK_TIME_DEFAULT/STEP/MAX`) travel with the
-  planner; both are module functions (`plan_boost`, `plan_runback`).
-* `smartbox.session.writes`: `SessionWrites` now lives in its own module (still
-  re-exported from `smartbox.session`).
-* `smartbox.device.view.NodeView`: read-only accessors over one node's live
-  state — units, boolean and float setup keys, the max-stemp ceiling in the
-  node's unit and in Celsius, the node power limit, `extra_options` with its
-  version-2 Celsius rule, and the boost/runback parameters and limits. The
-  vendor defaults (`DEFAULT_BOOST_TEMP`, `DEFAULT_BOOST_TIME`) travel with it,
-  and `core.merging.EXTRA_OPTIONS_CELSIUS_VERSION` is now public so the engine
-  and the view share one constant.
-* `smartbox.protocol.parse_path`: reads one wire path in its REST
-  (`devs/<dev>/<type>/<addr>/<leaf>`) or socket (`/<type>/<addr>/<leaf>`)
-  spelling into a `ParsedPath` — device, node type and address, the addressed
-  leaf (`slot`) and a box-level `managed` path. A viewer groups frames by node
-  with the same patterns the client builds them from.
-
-- Elnur E2 storage health fields: `controller_health_fields()` now reports
-  `error_code` and `pcb_temp` for `acm` codes `20`/`25`, and the new
-  `temperature_offset_available()` / `heating_indicator_available()` gates
-  back the adapter's disabled diagnostics. Two live Elnur `20` units supply
-  the fields; codes `14`/`2A` stay withheld until a live sample confirms them.
-
-### Dependencies
-
-* Lock refresh (2026-12-07, `uv.lock`; pytest 1536 passed, ruff and mypy
-  clean): `filelock` 4.2.10→4.3.3 (includes dependabot #84), `idna`
-  3.20→3.21, `ruff` 0.17.5→0.17.6, `tox` 4.67.13→4.67.21, `virtualenv`
-  21.15.6→21.16.0, `coverage` 7.17.3→7.18.0, and the transitive
-  `cachetools`, `librt`, `packaging`, `platformdirs`, `pyproject-api` and
-  `python-discovery` patches. The runtime bounds (`aiohttp>=3,<4`) are
-  unchanged.
-
-## 3.3.0rc2
-
-### Compatibility notes
-
-* `diagnostic_fields()` is renamed to `controller_health_fields()` and no
-  longer returns `true_radiant_active`. The field is a base heater status
-  indicator, not controller-health telemetry; consumers use
-  `settings.true_radiant_indicator_available()`. The change is RC-only.
-
-### Added
-
-* `smartbox.device.storage.StorageActivity` and `storage_activity()`: the
-  controller-specific active indicator for storage heaters. Elnur `14`/`20`
-  use the base `active || heating`; the Elnur fan uses `FAN`
-  (`venting && !heating`) and `ACTIVE` (`venting && heating`), with no
-  indicator for a resistor without venting; Helki `1C`/`2E` and an unknown
-  `acm` use `charging`; water `2A` uses `charging && charge_level != 50`.
-* `ProductCode.fan` marks the Elnur E2 storage fan (`25`);
-  `ProductCode.power_level_limit` marks the E2 controllers that list the
-  read-only setting (`20`/`25`). `SetupView.elnur_model` exposes the
-  E2/ECOMBI/PRO/ARC model enum.
-* `settings.extra_energy_indicator_available()`,
-  `settings.venting_indicator_available()`,
-  `settings.ventilation_indicator_available()` (Helki storage fan/fanless) and
-  `settings.power_level_limit_available()`: decoded status-indicator and
-  read-only-setting gates.
-* `settings.true_radiant_indicator_available()`: the base heater status
-  indicator applies to every heater surface. The app includes it whenever
-  `status.true_radiant_active` is present; the predicate uses
-  `factory_options.true_radiant_available` as a static entity-presence proxy.
-  The fan controller's `E2_USAGE` is unconditional, so
-  `extra_energy_indicator_available()` skips the `model != PRO` gate on fan
-  products.
-
-## 3.3.0rc1
-
-### Compatibility notes (3.3.0)
-
-* This is a minor release: the documented public APIs are additive, and the
-  `smartbox.device` package is new. The package facade in
-  `smartbox/device/__init__.py` is the compatibility surface; predicates and
-  wire tables remain module-level implementation details.
-* `SlotReader` gained a `version()` member. Core supplies the reader, so this
-  is not an external extension point; a custom `SlotReader` implementation
-  must add the method.
-* Setup POSTs now omit `extra_options` for the app's legacy ElectricHeater
-  PID list. Callers that compare request bodies will see the omission.
-* CLI behaviour changed: write output is an object with `path`/`body`/
-  `dry_run`, reads accept `-d`/`-n` and a global `--json`, `node-power` is
-  pmo-only, and control-mode labels/indices are distinct.
-* `resolve_profile()` takes an explicit `max_limit_c` override; use
-  `resolve_stored_profile()` for the stored setup ceiling. Both APIs are new
-  in this release.
-* The new heater diagnostic entities are disabled by default. Upgraders from a
-  pre-release build may see stale orphaned diagnostic registry entries; delete
-  them from the HA entity registry if they were enabled during testing.
-
-### Added
-
-* `smartbox.device.profile.diagnostic_fields()`: decoded status-field
-  availability for the common htr/htr_mod telemetry, TRIAC act-duty and
-  power-PCB temperatures, and the WiFi heater power-failure flag.
-* `WriteApi.set_prog_resolution()` and `SmartboxEngine.set_prog_resolution()`:
-  write the vendor app's `prog_resol`/`prog_resolution` setup pair for the
-  hourly/half-hourly schedule editor.
-* `smartbox.device.codes`: one reviewed product-code table (51 rows with
-  family, actuation, limits family, surface, label and capability flags).
-  `profile` and `control_modes` derive their code sets and maps from it. The
-  shared fixture records those columns plus the control-mode wire/UI arrays,
-  labels and storage UI-mode options; the device tests assert production
-  ⊆ fixture and catalogue equality.
-* `smartbox profile --pid` accepts either a 2-character product code or a
-  full `version.pid` (the code is `pid[2:4]`) and rejects an unknown code.
-  The command applies the setup's stored `max_stemp_limit`; `--max-limit-c`
-  overrides it (`0` prints the unclamped catalogue).
-* `resolve_stored_profile()` applies the setup's stored `max_stemp_limit`
-  (Celsius, `<= 0` disabled); `resolve_profile()` takes an explicit
-  `max_limit_c` override and keeps the controller catalogue when it is absent.
-* `accepts_extra_options(pid)` exposes the reviewed setup-shape flag to entity
-  gates; `ProductCode.thm_heater`, `fixed_time_boost`, `water` and
-  `stepped_charge` derive the THM heater-surface, fixed-time-boost,
-  water-storage and stepped-charge sets from the table.
-* The CLI now covers every named write: EASY/RUNBACK, storage mode/target
-  charge/`/lock`/charging schedule/UI mode, legacy and FULL boost, thermostat
-  programme, programme temperatures and max-stemp. It also adds `node-profile`, `diagnose`,
-  `node-version`, `node-power`, `rtc`, `discovery`, `dev-data`, `codes`,
-  `doctor`/`config` and `version`; `-d`/`-n` filters and a global
-  `--json`; `--dry-run`/`--yes`; ISO/CSV samples; `@file` JSON arguments; and
-  `listen` node/path filters. Storage, htr_mod and max-stemp commands check the
-  live product code first and refuse a node that does not support the write.
-* `smartbox.device.capabilities`: neutral operation-eligibility checks
-  (`check_storage_ui_mode`, `check_target_charge`, `check_charging_schedule`,
-  `check_legacy_boost`, `check_htr_mod_status`, `check_max_stemp_limit`,
-  `check_control_mode`, `check_easy`, `check_runback`, `check_boost`,
-  `check_boost_mode`, `check_node_power_limit`, `check_prog_temps`,
-  `check_thermostat_prog`, the storage mode/lock pair) over `NodeFacts`, with
-  stable `Reason` codes and structured detail. The CLI uses these checks; the
-  HA adapter shares the storage UI-mode pair.
-* E2 storage (20/25) no longer offers AUTO when extra energy is enabled
-  outside CONFORT, matching the app's `getAvailableUIHeatingModes`; the
-  `ProductCode.extra_energy` flag keeps the rule scoped to those rows.
-* `node-power` now requires `-d`/`-n` and refuses non-`pmo` nodes locally,
-  pointing heaters at `status.power` and the box limit at
-  `device-power-limit`, instead of surfacing the endpoint's 404.
-* `control-modes` shows the current vendor label and every accepted wire
-  index, and `set-control-mode` writes one by exact label or index; both use
-  the reviewed product catalogue. `set-control-mode` and
-  `set-htr-mod-status` are the canonical paths; the generic `set-setup` no
-  longer carries `--control-mode` and `set-status` no longer carries the
-  htr_mod fields.
-* `ControllerLimits.setpoint_step_c` records the controller's Celsius setpoint
-  grid; `settings.pir_enabled` owns the PIR setup gate.
-* `SetupView` keeps the setup mapping conventions in one typed read-only
-  view; `NodeFacts` normalizes its setup automatically.
-* `OperationRefusedError`/`require()` give consumers a structured refusal
-  carrying the `Check` instead of flattening it to text.
-* The CLI is now the `smartbox.cli` package (`common`, `read`, `write`,
-  `diagnostics`) instead of one 2k-line module; `python -m smartbox.cli` and
-  the `smartbox` entry point are unchanged.
-* The `smartbox.device` facade is curated: product rows, profile resolution,
-  storage intents/modes and the operation checks are public; family sets,
-  predicates and setting gates stay in their modules.
-* `VALID_MODES` is public from `smartbox.protocol.writes`/`smartbox.protocol`.
-* `WATER_STORAGE_CODE`, `ELNUR_STEPPED_STORAGE_CODE` and
-  `is_elnur_stepped_storage()` move the adapter's storage-code literals into
-  the neutral module.
-* `smartbox.device.profile`: neutral controller limits, programme catalogues,
-  bounds helpers, family code sets/predicates and `resolve_profile()`, with no
-  Home Assistant dependency. The adapter imports the moved facts directly. A
-  golden fixture test pins all 51 product codes.
-* `smartbox.device.control_modes`: the decoded per-product control-mode
-  catalogue (family/actuation maps, UI and wire arrays, Celsius/Fahrenheit
-  labels, availability gates). The integration imports it directly.
-* `smartbox.device.modes`: neutral lock kind (setup-aware `super_lock_available`
-  and the fw-1.7 Haverland gate), EASY/RUNBACK support and the boost activation
-  policy (kind, fixed-time override, FULL mode list, parameter editability).
-* `smartbox.device.storage`: neutral `StorageIntent`/`StorageWrite` storage
-  semantics (Helki/Elnur modes, classic target-charge writes, water extra-energy
-  filtering, UI-mode options, boost/lock endpoints). The integration maps the
-  intents to Home Assistant `HVACMode`.
-* `ControllerProfile.programme_kind` distinguishes heater profiles (`profiles`),
-  htr_mod, thermostat thresholds, water-storage ON/OFF_AUTO and power monitors;
-  non-heater kinds report no programme bounds.
-* `profile_bounds`/`prog_bounds_c` accept an optional `max_limit_c` and shift
-  the programme ceilings the way the vendor app's `max_stemp_limit` does.
-* `smartbox profile`: an offline CLI command resolving a controller profile
-  from `--node-type`, `--pid`, `--fw-version` and a `--setup` JSON object. It
-  is the second consumer of the neutral profile module.
-* `smartbox.device.settings`: neutral entity-setting gates (window mode, true
-  radiant, away offset, max-temperature limit, node power limit, duty presets,
-  priority, programme temperatures and boost availability), taking identity
-  facts instead of a Home Assistant node object.
-* `WriteApi.set_lock()` and `SmartboxEngine.set_lock()` accept the wire enum
-  `0`/`1`/`2` as well as `bool`; integer-lock controllers distinguish
-  unblocked, locally blocked and remotely blocked.
-* `SmartboxEngine.set_prog_temps()` and `set_max_stemp_limit()` accept optional
-  `bounds_c`/`offset_c` keyword arguments, and `sanitize_prog_temps()` passes
-  them through, so the integration can apply the controller's decoded
-  per-profile bounds while `max_stemp_limit` still clamps the top.
-* `WriteApi` omits `extra_options` from setup POSTs for the app's legacy
-  ElectricHeater PID list (via the new `SlotReader.version` hook), matching
-  `shouldOmitSetupExtraOptions`.
-* Storage and thermostat write operations: `set_boost_legacy` (`/boost`),
-  `set_target_charge`, `set_storage_mode` (`/mode`), `set_lock_endpoint`
-  (`/lock`), `set_charging_conf`, `set_storage_ui_mode`, and
-  `set_thermostat_prog` with the full seven-day `{m, t}` shape.
-* `set_easy`/`set_runback` status flags and the generic `set_setup_value`
-  engine wrapper used by the adapter.
-* The CLI's `devices` output and device helpers flatten `invited_to` as well
-  as `devs`. An invited home returns an empty `devs` list with its heater under
-  `invited_to`; `devices`, `nodes`, `status`, `setup`, `prog`,
-  connected/power-limit and device lookup now work there.
-
-### Changed
-
-* `resolve_profile()` treats `max_limit_c` as an explicit override
-  (`None` keeps the controller catalogue). Callers that want the stored setup
-  ceiling use `resolve_stored_profile()`; the previous private sentinel default
-  is gone.
-* The shared product-code fixture is schema 2: each row carries every
-  `ProductCode` field (`family`, `actuation`, `limits_family`, `surface`,
-  `label`, `supports_extra_options`, `lhz_duty`, `thm_heater`,
-  `fixed_time_boost`, `water`, `stepped_charge`) plus the control-mode
-  catalogue and stored profile facts.
+* `smartbox.session`: `DeviceCatalog`, `SmartboxSession`, `SessionWrites`,
+  `connect`/`resume`/`refresh_catalog`/`read_membership`, the merged
+  `NodeView`, one subscription stream carrying engine changes and catalog
+  diffs, and optional raw-frame/exchange observers for debuggers.
+* `smartbox.device`: the neutral controller facts and planners - profile
+  resolution and the 51-code product table, control modes, lock/boost modes,
+  storage intents, entity-setting gates, `NodeFacts.with_state`, `NodeView`,
+  `Capabilities`/`Check`, setpoint/mode/profile planning, boost/runback
+  planning and the wire time rules.
+* Storage indicators and activity: `StorageActivity`, `storage_activity()`,
+  `true_radiant_indicator_available()` and the E2 extra-energy, fan-venting
+  and power-level-limit gates. E2 storage rows no longer offer AUTO when
+  extra energy is enabled outside CONFORT.
+* The CLI now covers every named write (EASY/RUNBACK, storage
+  mode/target-charge/lock/charging-schedule/UI-mode, legacy and FULL boost,
+  thermostat programme, programme temperatures and max-stemp) plus
+  `node-caps`, `node-power --probe`, `listen --raw`/`--jsonl` and
+  `doctor --check-ws`. It is split into `smartbox.cli` modules; the `smartbox`
+  entry point is unchanged.
+* Writing and projections: `set_prog_resolution`, `set_control_mode`, integer
+  lock enums, bounded programme-temperature and max-stemp writes,
+  `sample_counter`, `power_reading` and charge/runback helpers.
 
 ### Fixed
 
-* `resolve_stored_profile()` treats a non-positive `setup.max_stemp_limit`
-  (the app's `"0.0"` disabled sentinel) as unset, so the programme ranges keep
-  the controller catalogue instead of inverting.
-* An `acm` node whose product code is `00`, `03` or `22` keeps the
-  HelkiStorage limits and relay control-mode catalogue; the table-derived
-  family map no longer routes those codes to the heater catalogue.
-* An unlisted `thm` node uses the thermostat 7-35 limits, matching the
-  factory's `ThermostatController` default, and the exact `0A01` full-PID
-  match hides the max-stemp setting. `parse_max_stemp_limit()` is the single
-  sentinel/parse rule shared by the profile resolver, the core merge and the
-  adapter.
-* `SmartboxEngine.set_boost()` accepts `legacy=True` to force the setup+status
-  activation path even when `boost_config` is FULL, for controllers whose app
-  override bypasses `/boost_mode` (Tevolve triac). Legacy activation writes
-  `boost_temp`/`boost_time` whenever parameters are supplied, not only for
-  config 2.
-* The legacy `extra_options` omission set now matches the app exactly:
-  `01/02/07/08/0D/10/11/13/16/18/1B/1E/1F`. The Elnur `0B`/`0C` products keep
-  the object, and `11`/`1B` are omitted.
-* Legacy boost setup writes format `boost_temp` to one decimal, matching the
-  app's `.toFixed(1)`.
-* `thermostat_prog_days()` accepts integral numeric-string/float minutes and
-  normalizes them to the int wire shape.
-* The optimistic setup merge keeps the stored `extra_options` when a setup
-  POST omits it (the legacy product-code rule), so an unrelated setup write
-  no longer blanks boost parameters, duty settings or runback defaults until
-  the next setup frame.
-* A legacy boost (`boost_config` 2) on a Fahrenheit node with
-  `extra_options.version >= 2` now writes `boost_temp` back in Celsius, as the
-  app does, instead of storing the Fahrenheit value in a Celsius field.
-* Storage boost deactivation posts the app's bare `{"mode": …}` body to
-  `/mode`, without the extra `units` key the temperature write carries.
+* Helki heater quick-lock writes use the integer `setLock` enum from firmware
+  1.7; boolean writes on HJM `0132` firmware 1.8 are no longer ignored.
+* `resolve_stored_profile()` treats a non-positive `max_stemp_limit` as
+  unset; unlisted `thm` nodes use the 7-35 thermostat limits; `acm` codes
+  `00`/`03`/`22` keep the HelkiStorage catalogue.
+* Legacy boost formatting and setup merges match the app: one-decimal
+  `boost_temp`, Fahrenheit-to-Celsius on `extra_options.version >= 2`,
+  preserved `extra_options`, and the exact omission set.
+* Storage boost deactivation posts the bare `{"mode": ...}` body.
+
+### Dependencies
+
+* `uv.lock` refreshed for the Python 3.14 toolchain (pytest, coverage, ruff,
+  tox and transitive packages); the runtime bound remains `aiohttp>=3,<4`.
 
 ## 3.2.1 (2026-11-21)
 
