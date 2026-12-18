@@ -37,7 +37,7 @@ async def test_cli_resellers_does_not_need_credentials():
     assert "API host" in result.output
     assert "users-api.helki.com" in result.output
     assert "api-elnur.helki.com" in result.output
-    assert "api-ehc.helki.com" in result.output
+    assert "api-ehc.helki.com" not in result.output
     assert "brand key" in result.output
     assert "generic" in result.output
     assert "custom" in result.output

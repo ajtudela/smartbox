@@ -22,11 +22,11 @@ _SMARTBOX_GENERIC_BASIC_AUTH = "NTRiY2NiZmI0MWE5YTUxMTNmMDQ4OGQwOnZkaXZkaQ=="
 GENERIC_BASIC_AUTH = _SMARTBOX_GENERIC_BASIC_AUTH
 
 # The API host most CURRENT vendor apps dial. Every decoded ws_user bundle
-# except Elnur uses it (2026-11-15 public-app audit); Elnur's current bundle
-# points at api-elnur.helki.com. The EHC row keeps its legacy api-ehc host,
-# but its socket.io transport is not supported by 3.x. A reseller row's
-# ``api_url`` is the BRAND KEY, not a host: it selects the Basic credential,
-# the serial id and the ``x-referer``, and it keys the config entry's unique id.
+# except Elnur uses it (2026-11-15 public-app audit; EHC's 2.69.2 SPA joined
+# on 2026-12-18). Elnur's current bundle points at api-elnur.helki.com. A
+# reseller row's ``api_url`` is the BRAND KEY, not a host: it selects the
+# Basic credential, the serial id and the ``x-referer``, and it keys the
+# config entry's unique id.
 API_HOST = "users-api.helki.com"
 
 
@@ -69,7 +69,6 @@ class AvailableResellers:
             web_url="https://control.electric-heatingcompany.co.uk/",
             api_url="api-ehc",
             serial_id=3,
-            api_host="api-ehc.helki.com",
         ),
         "api-climastar": SmartboxReseller(
             name="Climastar",

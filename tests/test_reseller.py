@@ -20,8 +20,8 @@ def test_api_base_url_uses_the_reseller_host():
     assert api_base_url(elnur) == "https://api-elnur.helki.com"
 
     ehc = AvailableResellers("api-ehc").reseller
-    assert ehc.api_host == "api-ehc.helki.com"
-    assert api_base_url(ehc) == "https://api-ehc.helki.com"
+    assert ehc.api_host == API_HOST
+    assert api_base_url(ehc) == f"https://{API_HOST}"
 
 
 def test_known_reseller():
