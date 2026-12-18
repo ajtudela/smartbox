@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.3.1 (2026-12-18)
+
+### Fixed
+
+* The EHC reseller row now dials the shared `users-api.helki.com` host,
+  matching the vendor's 2.69.2 web app, instead of the legacy
+  `api-ehc.helki.com` host.
+
+### Dependencies
+
+* `uv.lock` refreshed (filelock, multidict, mypy, platformdirs, pyproject-api,
+  python-discovery, ruff, tox and virtualenv); the runtime bound remains
+  `aiohttp>=3,<4`.
+
 ## 3.3.0 (2026-12-14)
 
 ### Compatibility notes
